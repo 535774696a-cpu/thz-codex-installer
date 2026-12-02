@@ -1,0 +1,219 @@
+name: Prod Install Test
+
+# Smoke test of the production installer served by the live site:
+# download the production exe from https://codex.thz.quest, run it in
+# CI test mode, and assert a full install succeeds. No build, no token
+# minting, no ticket stamping: the production exe already carries the
+# free ticket stamped by the server. No DeepSeek key is set on purpose;
+# if the run fails because one is required, that is the report.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download production installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exePath = Join-Path $PWD 'THZ-Codex-Setup.exe'
+          Invoke-WebRequest `
+            -Uri 'https://codex.thz.quest/api/installer/download-win' `
+            -OutFile $exePath
+          $info = Get-Item -LiteralPath $exePath
+          if ($info.Length -le 10000) {
+            throw "Downloaded exe is too small: $($info.Length) bytes."
+          }
+          $header = [System.IO.File]::ReadAllBytes($exePath)[0..1]
+          if ($header[0] -ne 0x4D -or $header[1] -ne 0x5A) {
+            throw 'Downloaded file does not start with the MZ header.'
+          }
+          Write-Host "Downloaded production exe: $($info.Length) bytes, MZ header OK."
+
+      - name: Run installer and assert
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stdoutPath = Join-Path $env:RUNNER_TEMP 'installer.stdout.log'
+          $stderrPath = Join-Path $env:RUNNER_TEMP 'installer.stderr.log'
+          $metadataPath = Join-Path $env:RUNNER_TEMP 'installer-artifact-paths.txt'
+          $env:THZ_CI_TEST = '1'
+
+          $process = Start-Process `
+            -FilePath (Resolve-Path '.\THZ-Codex-Setup.exe') `
+            -Wait `
+            -PassThru `
+            -RedirectStandardOutput $stdoutPath `
+            -RedirectStandardError $stderrPath
+
+          $stdout = if (Test-Path -LiteralPath $stdoutPath) {
+            Get-Content -LiteralPath $stdoutPath -Raw
+          } else {
+            ''
+          }
+          $stderr = if (Test-Path -LiteralPath $stderrPath) {
+            Get-Content -LiteralPath $stderrPath -Raw
+          } else {
+            ''
+          }
+          $combined = $stdout + [Environment]::NewLine + $stderr
+          Write-Host $combined
+
+          $workspaceMatch = [regex]::Matches(
+            $combined,
+            '(?m)^THZ_CI_WORKSPACE=(.+?)\s*$'
+          ) | Select-Object -Last 1
+          $diagMatch = [regex]::Matches(
+            $combined,
+            '(?m)^THZ_CI_DIAGLOG=(.+?)\s*$'
+          ) | Select-Object -Last 1
+
+          $workspace = if ($workspaceMatch) {
+            $workspaceMatch.Groups[1].Value.Trim()
+          } else {
+            ''
+          }
+          $diagLog = if ($diagMatch) {
+            $diagMatch.Groups[1].Value.Trim()
+          } else {
+            ''
+          }
+
+          @(
+            "workspace=$workspace"
+            "diaglog=$diagLog"
+          ) | Set-Content -LiteralPath $metadataPath -Encoding UTF8
+
+          try {
+            if ($process.ExitCode -ne 0) {
+              throw "Installer exited with code $($process.ExitCode)."
+            }
+            if ($combined -notmatch '(?m)^THZ_CI_RESULT=PASS\s*$') {
+              throw 'Installer output does not contain THZ_CI_RESULT=PASS.'
+            }
+            if ([string]::IsNullOrWhiteSpace($workspace)) {
+              throw 'THZ_CI_WORKSPACE marker is missing.'
+            }
+            if (-not (Test-Path -LiteralPath $workspace -PathType Container)) {
+              throw "Workspace does not exist: $workspace"
+            }
+
+            $transcripts = @(Get-ChildItem `
+              -LiteralPath $workspace `
+              -Filter 'THZ-Codex-Setup-*.log' `
+              -File `
+              -Recurse)
+            if ($transcripts.Count -eq 0) {
+              throw "No THZ-Codex-Setup-*.log transcript exists under $workspace."
+            }
+            if (-not ($transcripts | Where-Object { $_.Length -gt 0 })) {
+              throw 'All installer transcripts are empty.'
+            }
+
+            if ([string]::IsNullOrWhiteSpace($diagLog)) {
+              throw 'THZ_CI_DIAGLOG marker is missing.'
+            }
+            if (-not (Test-Path -LiteralPath $diagLog -PathType Leaf)) {
+              throw "Diagnostic log does not exist: $diagLog"
+            }
+            if (-not (Select-String `
+              -LiteralPath $diagLog `
+              -Pattern 'verification=PASS' `
+              -Quiet)) {
+              throw 'Diagnostic log does not contain verification=PASS.'
+            }
+
+            $machinePath = [Environment]::GetEnvironmentVariable(
+              'Path',
+              [EnvironmentVariableTarget]::Machine
+            )
+            $userPath = [Environment]::GetEnvironmentVariable(
+              'Path',
+              [EnvironmentVariableTarget]::User
+            )
+            $env:Path = "$machinePath;$userPath"
+            & codex --version
+            if ($LASTEXITCODE -ne 0) {
+              throw "codex --version exited with code $LASTEXITCODE."
+            }
+          } catch {
+            $failure = [regex]::Matches(
+              $combined,
+              '(?m)^THZ_CI_RESULT=FAIL stage=(\S+) code=(\S+)\s*$'
+            ) | Select-Object -Last 1
+            if ($failure) {
+              Write-Error (
+                'Installer failure: stage={0} errorCode={1}' -f `
+                  $failure.Groups[1].Value,
+                  $failure.Groups[2].Value
+              )
+            } else {
+              Write-Error 'Installer failure marker did not provide stage/errorCode.'
+            }
+            throw
+          }
+
+      - name: Collect diagnostic artifacts
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $artifactRoot = Join-Path $PWD 'ci-artifacts'
+          New-Item -ItemType Directory -Path $artifactRoot -Force | Out-Null
+
+          foreach ($name in @('installer.stdout.log', 'installer.stderr.log')) {
+            $source = Join-Path $env:RUNNER_TEMP $name
+            if (Test-Path -LiteralPath $source -PathType Leaf) {
+              Copy-Item -LiteralPath $source -Destination $artifactRoot -Force
+            }
+          }
+
+          $metadataPath = Join-Path $env:RUNNER_TEMP 'installer-artifact-paths.txt'
+          if (Test-Path -LiteralPath $metadataPath -PathType Leaf) {
+            Copy-Item -LiteralPath $metadataPath -Destination $artifactRoot -Force
+            $values = @{}
+            foreach ($line in Get-Content -LiteralPath $metadataPath) {
+              $parts = $line -split '=', 2
+              if ($parts.Count -eq 2) {
+                $values[$parts[0]] = $parts[1]
+              }
+            }
+
+            $workspace = $values['workspace']
+            if (
+              -not [string]::IsNullOrWhiteSpace($workspace) -and
+              (Test-Path -LiteralPath $workspace -PathType Container)
+            ) {
+              Copy-Item `
+                -LiteralPath $workspace `
+                -Destination (Join-Path $artifactRoot 'workspace') `
+                -Recurse `
+                -Force
+            }
+
+            $diagLog = $values['diaglog']
+            if (
+              -not [string]::IsNullOrWhiteSpace($diagLog) -and
+              (Test-Path -LiteralPath $diagLog -PathType Leaf)
+            ) {
+              Copy-Item `
+                -LiteralPath $diagLog `
+                -Destination (Join-Path $artifactRoot 'diagnostic.log') `
+                -Force
+            }
+          }
+
+      - name: Upload diagnostic artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-install-logs
+          if-no-files-found: warn
+          path: ci-artifacts/
