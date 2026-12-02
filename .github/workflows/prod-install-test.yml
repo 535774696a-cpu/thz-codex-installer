@@ -175,6 +175,28 @@ jobs:
             }
           }
 
+          # Direct globs: do NOT depend on the metadata file, which is only
+          # written after the installer process exits. On a timeout kill the
+          # metadata file never exists and the transcript/diag log are lost.
+          $directGlobs = @(
+            (Join-Path $env:LOCALAPPDATA 'THZ\InstallerLogs\*.log'),
+            (Join-Path $env:TEMP 'THZ-Codex-Setup-*\*.log')
+          )
+          foreach ($pattern in $directGlobs) {
+            foreach ($file in @(Get-ChildItem -Path $pattern -File -ErrorAction SilentlyContinue)) {
+              $dest = Join-Path $artifactRoot $file.Name
+              $i = 1
+              while (Test-Path -LiteralPath $dest) {
+                $dest = Join-Path $artifactRoot ("{0}-{1}{2}" -f $file.BaseName, $i, $file.Extension)
+                $i++
+              }
+              Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
+              Write-Host "Collected direct glob: $($file.FullName) ($($file.Length) bytes)"
+            }
+          }
+
+          # Metadata-based collection as a fallback for the normal-exit path
+          # (workspace transcripts + diag log).
           $metadataPath = Join-Path $env:RUNNER_TEMP 'installer-artifact-paths.txt'
           if (Test-Path -LiteralPath $metadataPath -PathType Leaf) {
             Copy-Item -LiteralPath $metadataPath -Destination $artifactRoot -Force
@@ -208,6 +230,13 @@ jobs:
                 -Destination (Join-Path $artifactRoot 'diagnostic.log') `
                 -Force
             }
+          }
+
+          # Print tails into the job log so the hang point is visible
+          # without downloading artifacts.
+          foreach ($file in @(Get-ChildItem -Path $artifactRoot -File -Recurse -ErrorAction SilentlyContinue)) {
+            Write-Host "===== TAIL: $($file.FullName) ($($file.Length) bytes) ====="
+            Get-Content -LiteralPath $file.FullName -Tail 80 -ErrorAction SilentlyContinue
           }
 
       - name: Upload diagnostic artifacts
