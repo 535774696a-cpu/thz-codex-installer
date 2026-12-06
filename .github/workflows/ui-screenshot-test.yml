@@ -41,10 +41,10 @@ jobs:
           $stopFile = Join-Path $env:RUNNER_TEMP 'installer-screenshots.stop'
           $shotJob = $null
           $process = $null
-          $keepName = [string]::Concat([char]0x6682, [char]0x65F6, [char]0x4FDD, [char]0x7559)
-          $openName = [string]::Concat([char]0x6253, [char]0x5F00, ' Codex')
-          $launchName = [string]::Concat([char]0x5B89, [char]0x88C5, [char]0x5B8C, [char]0x6210, [char]0x540E, [char]0x6253, [char]0x5F00, ' Codex')
-          $doneName = [string]::Concat([char]0x5B8C, [char]0x6210)
+          $keepName = -join ([char]0x6682, [char]0x65F6, [char]0x4FDD, [char]0x7559)
+          $openName = -join ([char]0x6253, [char]0x5F00, ' Codex')
+          $launchName = -join ([char]0x5B89, [char]0x88C5, [char]0x5B8C, [char]0x6210, [char]0x540E, [char]0x6253, [char]0x5F00, ' Codex')
+          $doneName = -join ([char]0x5B8C, [char]0x6210)
           try {
             $shotJob = Start-Job -ArgumentList $shotDir, $stopFile -ScriptBlock {
               param($shotDir, $stopFile)
