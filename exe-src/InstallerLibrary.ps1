@@ -1545,6 +1545,32 @@ function Restore-Backup {
     }
 }
 
+function Initialize-DeepSeekConfigFiles {
+    param([string]$CodexHome, [string]$ConfigPath, [string]$ModelsPath, [string]$ModelsJson, [string]$Model)
+    Assert-CodexConfigPaths -CodexHome $CodexHome -ConfigPath $ConfigPath -ModelsPath $ModelsPath
+    if (-not (Test-Path -LiteralPath $ModelsPath)) {
+        if ([string]::IsNullOrWhiteSpace($ModelsJson)) {
+            $ModelsJson = '{"models": []}'
+        } else {
+            $catalog = ConvertFrom-Json -InputObject $ModelsJson -ErrorAction Stop
+            $slugs = @($catalog.models | ForEach-Object { $_.slug })
+            if ([string]::IsNullOrWhiteSpace($Model) -or $slugs -notcontains $Model) { throw 'MODEL_CATALOG_INVALID' }
+        }
+        if (-not $ModelsJson.EndsWith("`n")) { $ModelsJson += "`n" }
+        $tempPath = Join-Path $CodexHome ([IO.Path]::GetRandomFileName())
+        try {
+            $utf8NoBom = New-Object Text.UTF8Encoding($false)
+            [IO.File]::WriteAllText($tempPath, $ModelsJson, $utf8NoBom)
+            [IO.File]::Move($tempPath, $ModelsPath)
+        } finally {
+            [IO.File]::Delete($tempPath)
+        }
+    }
+    if (-not (Test-Path -LiteralPath $ConfigPath)) {
+        [IO.File]::Open($ConfigPath, [IO.FileMode]::CreateNew).Dispose()
+    }
+}
+
 function Set-OfficialAccountConfig {
     param([string]$CodexHome, [string]$ConfigPath, [string]$ModelsPath)
     Assert-CodexConfigPaths -CodexHome $CodexHome -ConfigPath $ConfigPath -ModelsPath $ModelsPath

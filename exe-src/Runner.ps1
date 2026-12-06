@@ -518,7 +518,7 @@ Add-Type -AssemblyName System.Drawing
         New-Item -ItemType Directory -Path $homePath -Force | Out-Null
         $configPath=Join-Path $homePath 'config.toml';$modelsPath=Join-Path $homePath 'models.json'
         if ($cfg.provider_type -eq 'deepseek') {
-            # DeepSeek key configuration was removed from the installer; existing user config is preserved untouched.
+            Initialize-DeepSeekConfigFiles -CodexHome $homePath -ConfigPath $configPath -ModelsPath $modelsPath -ModelsJson $cfg.models_json -Model $cfg.model
         } else {
             $null=Set-OfficialAccountConfig -CodexHome $homePath -ConfigPath $configPath -ModelsPath $modelsPath
         }
