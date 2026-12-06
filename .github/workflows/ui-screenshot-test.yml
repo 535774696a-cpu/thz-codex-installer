@@ -1,4 +1,4 @@
-# 本工作流只做 UI 视觉验收，不替代 Staging Install Test；完成后按需删除。
+# This workflow is for UI visual acceptance only. Keep Staging Install Test and remove this workflow when appropriate.
 name: UI Screenshot Test
 
 on:
@@ -41,6 +41,10 @@ jobs:
           $stopFile = Join-Path $env:RUNNER_TEMP 'installer-screenshots.stop'
           $shotJob = $null
           $process = $null
+          $keepName = [string]::Concat([char]0x6682, [char]0x65F6, [char]0x4FDD, [char]0x7559)
+          $openName = [string]::Concat([char]0x6253, [char]0x5F00, ' Codex')
+          $launchName = [string]::Concat([char]0x5B89, [char]0x88C5, [char]0x5B8C, [char]0x6210, [char]0x540E, [char]0x6253, [char]0x5F00, ' Codex')
+          $doneName = [string]::Concat([char]0x5B8C, [char]0x6210)
           try {
             $shotJob = Start-Job -ArgumentList $shotDir, $stopFile -ScriptBlock {
               param($shotDir, $stopFile)
@@ -94,24 +98,24 @@ jobs:
             }
 
             $invoke = [System.Windows.Automation.InvokePattern]::Pattern
-            $keep = Wait-Control '暂时保留' 300
+            $keep = Wait-Control $keepName 300
             if (!$keep) { return }
             Start-Sleep -Seconds 25
             $keep.GetCurrentPattern($invoke).Invoke()
 
-            $open = Wait-Control '打开 Codex' 180
+            $open = Wait-Control $openName 180
             if (!$open) { return }
             Start-Sleep -Seconds 25
-            $checkbox = Wait-Control '安装完成后打开 Codex' 10
+            $checkbox = Wait-Control $launchName 10
             if (!$checkbox) { return }
             $toggle = $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
             if ($toggle.Current.ToggleState -ne 'On') { throw 'Launch checkbox should start checked.' }
             $toggle.Toggle()
-            $done = Wait-Control '完成' 10
+            $done = Wait-Control $doneName 10
             if (!$done) { return }
             Start-Sleep -Seconds 25
             $toggle.Toggle()
-            $open = Wait-Control '打开 Codex' 10
+            $open = Wait-Control $openName 10
             if (!$open) { return }
             $open.GetCurrentPattern($invoke).Invoke()
 
