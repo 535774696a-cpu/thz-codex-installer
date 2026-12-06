@@ -69,7 +69,6 @@ jobs:
                 Add-Type -AssemblyName System.Windows.Forms
                 $deadline = (Get-Date).AddMinutes(25)
                 for ($i = 1; $i -le 30; $i++) {
-                  Start-Sleep -Seconds 20
                   if ((Test-Path -LiteralPath $stopFile) -or (Get-Date) -ge $deadline) { break }
                   $bmp = $null
                   $g = $null
@@ -84,6 +83,7 @@ jobs:
                     if ($g) { $g.Dispose() }
                     if ($bmp) { $bmp.Dispose() }
                   }
+                  Start-Sleep -Seconds 20
                 }
               } catch {}
             }
