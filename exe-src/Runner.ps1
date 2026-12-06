@@ -439,7 +439,6 @@ try {
 if ($env:THZ_WAIT_FOR_JOB -eq '1' -and [Console]::ReadLine() -ne 'START') { exit 2 }
     $BASE_URL       = '__THZ_API_BASE_URL__'
     $script:InstallToken=[string]$env:THZ_INSTALL_TICKET
-    Remove-Item Env:THZ_INSTALL_TICKET -ErrorAction SilentlyContinue
     if ($env:THZ_REPORT_CANCEL -eq '1') {
         $script:phase=[string]$env:THZ_CANCEL_STAGE
         $script:diagnosticCode='USER_CANCELLED'
@@ -449,6 +448,10 @@ if ($env:THZ_WAIT_FOR_JOB -eq '1' -and [Console]::ReadLine() -ne 'START') { exit
 Start-InstallTranscript
 Set-DiagnosticStage 'PREFLIGHT' 'POWERSHELL_INITIALIZATION_FAILED'
 . (Join-Path $PSScriptRoot 'InstallerLibrary.ps1')
+# Dot-sourcing the library runs its param() block, which resets
+# $script:InstallToken to "". Re-read the token now (env var still set).
+$script:InstallToken=[string]$env:THZ_INSTALL_TICKET
+Remove-Item Env:THZ_INSTALL_TICKET -ErrorAction SilentlyContinue
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
