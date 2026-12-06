@@ -1938,6 +1938,7 @@ function Install-OfficialCodexDesktop {
     } finally {
         Stop-ProgressSpinner -Spinner $downloadSpinner
     }
+    Set-DiagnosticStage 'INSTALL' 'DESKTOP_INSTALL_FAILED'
     $downloadEnd = Get-Date
     $downloadElapsed = $downloadEnd - $downloadStart
 
@@ -2065,6 +2066,7 @@ function Install-ClaudeDesktop {
     } finally {
         Stop-ProgressSpinner -Spinner $downloadSpinner
     }
+    Set-DiagnosticStage 'INSTALL' 'DESKTOP_INSTALL_FAILED'
     $downloadEnd = Get-Date
     $downloadElapsed = $downloadEnd - $downloadStart
 
@@ -2193,6 +2195,7 @@ function Install-GeminiDesktop {
     } finally {
         Stop-ProgressSpinner -Spinner $downloadSpinner
     }
+    Set-DiagnosticStage 'INSTALL' 'DESKTOP_INSTALL_FAILED'
     $downloadEnd = Get-Date
     $downloadElapsed = $downloadEnd - $downloadStart
 

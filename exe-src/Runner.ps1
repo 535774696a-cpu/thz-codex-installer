@@ -436,6 +436,16 @@ function Invoke-InstallFailReport {
 }
 
 try {
+if ($env:THZ_WAIT_FOR_JOB -eq '1' -and [Console]::ReadLine() -ne 'START') { exit 2 }
+    $BASE_URL       = '__THZ_API_BASE_URL__'
+    $script:InstallToken=[string]$env:THZ_INSTALL_TICKET
+    Remove-Item Env:THZ_INSTALL_TICKET -ErrorAction SilentlyContinue
+    if ($env:THZ_REPORT_CANCEL -eq '1') {
+        $script:phase=[string]$env:THZ_CANCEL_STAGE
+        $script:diagnosticCode='USER_CANCELLED'
+        Invoke-InstallFailReport
+        exit 2
+    }
 Start-InstallTranscript
 Set-DiagnosticStage 'PREFLIGHT' 'POWERSHELL_INITIALIZATION_FAILED'
 . (Join-Path $PSScriptRoot 'InstallerLibrary.ps1')
@@ -444,9 +454,6 @@ Add-Type -AssemblyName System.Drawing
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     Test-WindowsEnvironment
-    $BASE_URL       = '__THZ_API_BASE_URL__'
-    $script:InstallToken=[string]$env:THZ_INSTALL_TICKET
-    Remove-Item Env:THZ_INSTALL_TICKET -ErrorAction SilentlyContinue
     if ([string]::IsNullOrWhiteSpace($script:InstallToken) -or $script:InstallToken -notmatch '^[A-Za-z0-9_-]{32,128}$') { throw 'INSTALLATION_TICKET_INVALID' }
     Set-DiagnosticStage 'LICENSE_START' 'LICENSE_START_FAILED'
     $cfg=Invoke-ApiStart -Token $script:InstallToken
@@ -462,11 +469,12 @@ Add-Type -AssemblyName System.Drawing
     if ($cfg.client_type -eq 'cli') {
         $existing=Get-ExistingCodexClassification
         if ($existing.Status -eq 'conflict') { throw 'EXISTING_CODEX_CONFLICT' }
+        Set-DiagnosticStage 'DOWNLOAD' 'OFFICIAL_INSTALL_FAILED'
         $payload=$null;if ($existing.Status -ne 'standalone') {$payload=Get-OfficialInstallerScriptPayload}
         Set-DiagnosticStage 'INSTALL' 'OFFICIAL_INSTALL_FAILED'
         if ($existing.Status -ne 'standalone') {$null=Install-CodexCliFromOfficialStandalone -InstallerPayload $payload}
     } else {
-        Set-DiagnosticStage 'INSTALL' 'DESKTOP_INSTALL_FAILED'
+        Set-DiagnosticStage 'DOWNLOAD' 'DESKTOP_DOWNLOAD_FAILED'
         $script:InstallStartTime=Get-Date
         switch ([string]$cfg.provider_type) {
             'claude' { $desktopPackage=Install-ClaudeDesktop; $desktopAppId=Test-ClaudeDesktopRegistration }
@@ -478,7 +486,7 @@ Add-Type -AssemblyName System.Drawing
         Set-DiagnosticStage 'CONFIG' 'LOCAL_CONFIG_FAILED'
         if ($cfg.provider_type -eq 'chatgpt') {
             try {
-                if (-not (Test-OpenAIDirectAccess)) { Show-OpenAINetworkNotice }
+                if (-not (Test-OpenAIDirectAccess)) { Write-SafeDiagnostic 'NETWORK_NOTICE' }
             }
             catch {
             }
@@ -489,18 +497,14 @@ Add-Type -AssemblyName System.Drawing
             'claude' {
                 $verifyPkg=Test-ClaudeDesktopRegistration
                 $appId=[string]$verifyPkg.PackageFamilyName
-                Start-ClaudeDesktopApp -PackageFamilyName $appId
             }
             'gemini' {
                 $verifyPkg=Test-GeminiDesktopRegistration
                 $appId=[string]$verifyPkg.InstallPath
-                Start-GeminiDesktopApp -InstallPath $appId
             }
             default {
                 $verifyPkg=Test-OfficialCodexDesktopRegistration
                 $appId=[string]$verifyPkg.PackageFamilyName
-                try { Start-ChatGPTDesktopApp -PackageFamilyName $appId }
-                catch { Write-Host 'stage=DESKTOP_VERIFY operation=APP_LAUNCH result=failed_nonfatal' }
             }
         }
         $version=[string]$verifyPkg.Version

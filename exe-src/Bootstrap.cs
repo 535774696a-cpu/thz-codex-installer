@@ -68,7 +68,7 @@ public static partial class Bootstrap {
    File.AppendAllText(logPath,DateTime.UtcNow.ToString("o")+" installer=4.6.4.0 windows="+RealOsBuild+" stage=EXTRACT code="+code+" candidate="+cand+" exception_detail="+msg+Environment.NewLine);
   }catch{}
  }
- static void Stage(string value,string code){stage=value;errorCode=code;Log("PENDING",null);}
+ static void Stage(string value,string code){CheckCancelled();stage=value;errorCode=code;Log("PENDING",null);}
  static string Failure(Exception error){
   if(error is InvalidOperationException&&error.Message=="INSTALLATION_TICKET_TRUNCATED")errorCode="INSTALLATION_TICKET_TRUNCATED";
   Log("FAILED",error);
@@ -104,8 +104,8 @@ public static partial class Bootstrap {
  static List<OwnedFile> owned=new List<OwnedFile>();
  static string Hash(string path){return Safety.Hash(path);}
  static void Track(string path){Safety.NoLinks(workspace,path);owned.Add(new OwnedFile(path,Hash(path)));}
- static void Notice(string text){if(CiTest){try{Console.Error.WriteLine("THZ_CI_NOTICE: "+text);}catch{}return;}MessageBox.Show(text,"特好装 · 测试安装程序",MessageBoxButtons.OK,MessageBoxIcon.Information);}
- static void Contact(){Notice("联系客服\nQQ：89523844\n可咨询获取激活码、安装问题、网络问题和使用问题。");}
+ static void Notice(string text){if(CiTest){try{Console.Error.WriteLine("THZ_CI_NOTICE: "+text);}catch{}return;}OnUI(delegate {MessageBox.Show(window,text,"Codex 一键安装器",MessageBoxButtons.OK,MessageBoxIcon.Information);});}
+ static void Contact(){Notice("联系客服\nQQ：89523844\n可咨询安装、网络和使用问题。");}
  static void LogPostInstallLaunch(string result,Exception error){
   try{File.AppendAllText(logPath,DateTime.UtcNow.ToString("o")+" stage=POST_INSTALL_LAUNCH code="+(result=="PASS"?"NONE":"POST_INSTALL_LAUNCH_FAILED")+" exception="+(error==null?"NONE":error.GetType().FullName)+" result="+result+Environment.NewLine);}catch{}
  }
@@ -116,16 +116,6 @@ public static partial class Bootstrap {
  string command=Environment.GetEnvironmentVariable("ComSpec");
  if(String.IsNullOrWhiteSpace(command))command=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"cmd.exe");
   string arguments="/K \"\""+exe.Replace("\"","\"\"")+"\"\"";
-  if(clientType=="cli"&&providerType=="deepseek"){
-   // Codex may clear an incompatible pre-existing ChatGPT login and exit on
-   // its first API-forced launch. Retry exactly once only when that first
-   // process returns immediately; a normal interactive session is untouched.
-   string ps=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
-   string literal=exe.Replace("'","''");
-   string script="$started=[DateTime]::UtcNow; & '"+literal+"'; $elapsed=([DateTime]::UtcNow-$started).TotalSeconds; if($elapsed -le 15){ & '"+literal+"' }";
-   string encoded=Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
-   arguments="/K \"\""+ps.Replace("\"","\"\"")+"\" -NoProfile -ExecutionPolicy Bypass -EncodedCommand "+encoded+"\"";
-  }
   var info=new ProcessStartInfo(command,arguments){UseShellExecute=true,CreateNoWindow=false,WorkingDirectory=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),WindowStyle=ProcessWindowStyle.Normal};
   var launched=Process.Start(info);if(launched==null)throw new InvalidOperationException("POST_INSTALL_LAUNCH_FAILED");
   LogPostInstallLaunch("PASS",null);
@@ -147,7 +137,7 @@ public static partial class Bootstrap {
   string ps=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
   using(var p=new Process()){
    p.StartInfo=new ProcessStartInfo(ps,"-NoProfile -NonInteractive -EncodedCommand "+encoded){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-   p.Start();var output=p.StandardOutput.ReadToEndAsync();var error=p.StandardError.ReadToEndAsync();
+   StartChild(p);var output=p.StandardOutput.ReadToEndAsync();var error=p.StandardError.ReadToEndAsync();
    if(!p.WaitForExit(60000)){p.Kill();throw new InvalidOperationException("DESKTOP_VERIFY_TIMEOUT");}
    p.WaitForExit();lastExit=p.ExitCode;if(p.ExitCode!=0)throw new InvalidOperationException("DESKTOP_PACKAGE_VERIFY_FAILED");return output.Result.Trim();
   }
@@ -167,18 +157,9 @@ public static partial class Bootstrap {
   }
   ProbeDesktop(script);LogPostInstallLaunch("PASS",null);
  }
- static bool ShowFinishDialog(string detail){
-  using(var form=new Form()){form.Text="安装完成";form.ClientSize=new Size(620,350);form.StartPosition=FormStartPosition.CenterScreen;form.FormBorderStyle=FormBorderStyle.FixedDialog;form.MaximizeBox=false;form.MinimizeBox=false;
-   var label=new Label{Text="Codex 已安装完成。\n\n如需配置 DeepSeek 模型，请运行单独的 DeepSeek 配置器，输入你自己的 API Key（Key 只保存在你自己的电脑上）。\n\nAI 会员代充站：https://wzyp.cn/shop/thz\n客服 QQ：89523844",Dock=DockStyle.Top,Height=240,Padding=new Padding(20),AutoSize=false};form.Controls.Add(label);
-   var launch=new CheckBox{Text="安装完成后打开 "+ProductName,Checked=true,AutoSize=true,Left=24,Top=255};form.Controls.Add(launch);
-   var shop=new Button{Text="打开代充站",Width=120,Height=40,Left=340,Top=295};shop.Click+=(s,e)=>{Process.Start(new ProcessStartInfo("https://wzyp.cn/shop/thz"){UseShellExecute=true});form.Close();};form.Controls.Add(shop);
-   var finish=new Button{Text="关闭",Width=120,Height=40,Left=476,Top=295,DialogResult=DialogResult.OK};form.Controls.Add(finish);form.AcceptButton=finish;
-   form.ShowDialog();return launch.Checked;
-  }
- }
  static void CompleteAndOptionallyLaunch(string detail){
   if(CiTest){Console.WriteLine("THZ_CI_RESULT=PASS");return;}
-  if(!ShowFinishDialog(detail))return;
+  if(window.Ask(true,detail)=="完成")return;
   while(true){try{if(clientType=="desktop")LaunchCodexDesktop();else LaunchCodexTerminal();return;}catch(Exception error){LogPostInstallLaunch("FAILED",error);var choice=Choice(ProductName+" 已安装成功",ProductName+" 已安装完成，但未能自动打开。\n你可以从开始菜单打开应用。",new[]{"重新启动","完成"});if(choice!="重新启动")return;}}
  }
  static string VerifyEmbeddedResource(string path,string expected) {
@@ -321,7 +302,7 @@ public static partial class Bootstrap {
    p.StartInfo=new ProcessStartInfo(ps,"-NoProfile -NonInteractive -EncodedCommand "+encoded){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=Environment.GetFolderPath(Environment.SpecialFolder.System)};
    p.StartInfo.EnvironmentVariables["Path"]=PersistentPath();
    p.StartInfo.EnvironmentVariables["THZ_EXPECTED_CODEX"]=Path.GetFullPath(exe);
-   p.Start();var output=p.StandardOutput.ReadToEndAsync();var error=p.StandardError.ReadToEndAsync();
+   StartChild(p);var output=p.StandardOutput.ReadToEndAsync();var error=p.StandardError.ReadToEndAsync();
    if(!p.WaitForExit(30000)){p.Kill();throw new InvalidOperationException("USER_PATH_PROBE_TIMEOUT");}
    p.WaitForExit();lastExit=p.ExitCode;
    string detected=Safety.Version(p.ExitCode,output.Result+"\n"+error.Result);
@@ -332,10 +313,7 @@ public static partial class Bootstrap {
  static string Probe() {
   string expected=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","OpenAI","Codex","bin","codex.exe");
   if(!String.Equals(Path.GetFullPath(exe),Path.GetFullPath(expected),StringComparison.OrdinalIgnoreCase)||!File.Exists(exe))throw new InvalidOperationException("VERIFY_PATH");
-  using(var p=new Process()){p.StartInfo=new ProcessStartInfo(exe,"--version"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};p.Start();Task<string> output=p.StandardOutput.ReadToEndAsync(),error=p.StandardError.ReadToEndAsync();if(!p.WaitForExit(30000)){p.Kill();throw new InvalidOperationException("VERIFY_TIMEOUT");}p.WaitForExit();lastExit=p.ExitCode;return Safety.Version(p.ExitCode,output.Result+"\n"+error.Result);}
- }
- static void Verify(bool readProof){
-  using(var f=new Form()){f.Text="正在验证 Codex";f.Size=new Size(440,150);f.StartPosition=FormStartPosition.CenterScreen;f.ControlBox=false;f.Controls.Add(new Label{Dock=DockStyle.Fill,Text="正在确认 Codex 是否安装成功…",TextAlign=ContentAlignment.MiddleCenter});f.Show();f.Refresh();VerifyCore(readProof);}
+  using(var p=new Process()){p.StartInfo=new ProcessStartInfo(exe,"--version"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};StartChild(p);Task<string> output=p.StandardOutput.ReadToEndAsync(),error=p.StandardError.ReadToEndAsync();if(!p.WaitForExit(30000)){p.Kill();throw new InvalidOperationException("VERIFY_TIMEOUT");}p.WaitForExit();lastExit=p.ExitCode;return Safety.Version(p.ExitCode,output.Result+"\n"+error.Result);}
  }
  static string ProofValue(XmlDocument proof,string name,bool required){
   var node=proof.SelectSingleNode("/Verification/"+name);if(node==null){if(required)throw new InvalidOperationException("VERIFICATION_FIELD_MISSING");return "";}return node.InnerText;
@@ -373,30 +351,76 @@ public static partial class Bootstrap {
   string proof=Path.Combine(workspace,"verification.xml");if(File.Exists(proof))throw new InvalidOperationException("STALE_PROOF");
   Stage("PREFLIGHT","POWERSHELL_LAUNCH_FAILED");
   string ps=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
-  using(var progress=new Form()){progress.Text="特好装";progress.Size=new Size(460,180);progress.StartPosition=FormStartPosition.CenterScreen;progress.ControlBox=false;progress.Controls.Add(new Label{Dock=DockStyle.Fill,Text="正在运行测试安装向导…\n完成后将独立验证 Codex。",TextAlign=ContentAlignment.MiddleCenter});progress.Show();progress.Refresh();
-   using(var process=new Process()){process.StartInfo=new ProcessStartInfo(ps,"-NoProfile -STA -ExecutionPolicy Bypass -File \""+Path.Combine(workspace,"Runner.ps1")+"\""){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=workspace};process.StartInfo.EnvironmentVariables["THZ_DIAGNOSTIC_LOG"]=logPath;process.StartInfo.EnvironmentVariables["THZ_INSTALL_TICKET"]=installationTicket;process.StartInfo.EnvironmentVariables["TEMP"]=temp;process.StartInfo.EnvironmentVariables["TMP"]=temp;
+   using(var process=new Process()){process.StartInfo=new ProcessStartInfo(ps,"-NoProfile -STA -ExecutionPolicy Bypass -File \""+Path.Combine(workspace,"Runner.ps1")+"\""){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,RedirectStandardInput=true,WorkingDirectory=workspace};process.StartInfo.EnvironmentVariables["THZ_DIAGNOSTIC_LOG"]=logPath;process.StartInfo.EnvironmentVariables["THZ_INSTALL_TICKET"]=installationTicket;process.StartInfo.EnvironmentVariables["TEMP"]=temp;process.StartInfo.EnvironmentVariables["TMP"]=temp;
     // Never persist raw child output, HTTP errors, secrets, or command-line credentials.
-    process.OutputDataReceived+=(s,e)=>{};process.ErrorDataReceived+=(s,e)=>{};process.Start();process.BeginOutputReadLine();process.BeginErrorReadLine();while(!process.WaitForExit(100)){Application.DoEvents();}process.WaitForExit();lastExit=process.ExitCode;if(process.ExitCode!=0){errorCode=process.ExitCode==2?"USER_CANCELLED":"CHILD_PROCESS_FAILED";ChildFailure();Log("FAILED",null);}return process.ExitCode==0;
+    process.StartInfo.EnvironmentVariables["THZ_WAIT_FOR_JOB"]="1";
+    process.StartInfo.EnvironmentVariables.Remove("THZ_REPORT_CANCEL");
+    process.OutputDataReceived+=(s,e)=>{};process.ErrorDataReceived+=(s,e)=>{};StartChild(process);process.StandardInput.WriteLine("START");process.StandardInput.Close();process.BeginOutputReadLine();process.BeginErrorReadLine();process.WaitForExit();lastExit=process.ExitCode;CheckCancelled();if(process.ExitCode==2){cancelled=true;throw new OperationCanceledException();}if(process.ExitCode!=0){errorCode="CHILD_PROCESS_FAILED";ChildFailure();Log("FAILED",null);}return process.ExitCode==0;
    }
-  }
  }
- static string Choice(string title,string text,string[] labels){string result=null;using(var f=new Form()){f.Text=title;f.Size=new Size(560,340);f.StartPosition=FormStartPosition.CenterScreen;f.FormBorderStyle=FormBorderStyle.FixedDialog;f.MaximizeBox=false;var label=new Label{Text=text,Dock=DockStyle.Top,Height=155,Padding=new Padding(20),AutoSize=false};f.Controls.Add(label);var buttons=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=120,Padding=new Padding(12)};foreach(var name in labels){var button=new Button{Text=name,AutoSize=true,Height=42,MinimumSize=new Size(115,42)};button.Click+=(s,e)=>{result=name;f.Close();};buttons.Controls.Add(button);}f.Controls.Add(buttons);f.ShowDialog();}return result;}
+ static string Choice(string title,string text,string[] labels){if(window!=null && window.InvokeRequired)return (string)window.Invoke(new Func<string>(()=>Choice(title,text,labels)));
+ CheckCancelled();string result=null;using(var f=new Form()){f.BackColor=Color.FromArgb(23,28,34);f.ForeColor=Color.WhiteSmoke;f.Text=title;f.Size=new Size(560,340);f.StartPosition=FormStartPosition.CenterScreen;f.FormBorderStyle=FormBorderStyle.FixedDialog;f.MaximizeBox=false;var label=new Label{Text=text,Dock=DockStyle.Top,Height=155,Padding=new Padding(20),AutoSize=false};f.Controls.Add(label);var buttons=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=120,Padding=new Padding(12)};foreach(var name in labels){var button=new Button{FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(39,48,56),Text=name,AutoSize=true,Height=42,MinimumSize=new Size(115,42)};button.Click+=(s,e)=>{result=name;f.Close();};buttons.Controls.Add(button);}f.Controls.Add(buttons);f.ShowDialog(window);}return result;}
  [STAThread] public static void Main(){
   if(Environment.OSVersion.Platform!=PlatformID.Win32NT)return;
   Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-  try{InitLog();if(!EnsureElevatedForDesktop())return;Stage("LICENSE","INSTALLATION_TICKET_INVALID");installationTicket=LoadInstallationTicket();Extract();bool installed=RunInstaller();installationTicket=null;bool verified=false;
-   while(!verified){try{if(!installed)throw new InvalidOperationException("INSTALL_FAILED");Stage(clientType=="desktop"?"DESKTOP_VERIFY":"CODEX_VERIFY","INSTALLATION_VERIFY_FAILED");Verify(true);Log("PASS",null);if(CiTest&&clientType=="desktop"&&providerType!="gemini")CiVerifyDesktopAppx();verified=true;}catch(Exception error){
-    if(CiTest){Log("FAILED",error);try{Console.Error.WriteLine("THZ_CI_RESULT=FAIL stage="+stage+" code="+errorCode);}catch{}Environment.Exit(2);}else{var choice=Choice("安装未完成",Failure(error),new[]{"重试检测","重试安装","查看解决办法","联系客服","退出"});
-    if(choice=="重试检测"){installed=true;continue;}if(choice=="重试安装"){Extract();installed=RunInstaller();continue;}if(choice=="联系客服"){Contact();continue;}if(choice=="查看解决办法"){Notice("请确认官方安装资源网络可用、测试授权有效，且不存在旧版安装冲突。\n不要关闭系统安全功能。\n诊断目录："+workspace);continue;}return;}
+  try {
+   InitLog();
+   if(!EnsureElevatedForDesktop())return;
+   job=CreateJobObject(IntPtr.Zero,null);
+   if(job==IntPtr.Zero)throw new Win32Exception();
+   if(CiTest){
+    Console.CancelKeyPress+=delegate(object sender,ConsoleCancelEventArgs e){e.Cancel=true;RequestCancel();};
+    Install();return;
+   }
+   using(window=new InstallerWindow()){
+    var worker=new System.Threading.Thread(delegate() {try{Install();}finally{OnUI(window.End);}});
+    window.Shown+=delegate {worker.Start();};
+    Application.Run(window);
+    worker.Join();
+   }
+  }catch(Exception error){Environment.ExitCode=1;Notice(Failure(error));}
+  finally{if(job!=IntPtr.Zero)CloseHandle(job);}
+ }
+ static void Install(){
+  try{Stage("LICENSE","INSTALLATION_TICKET_INVALID");installationTicket=LoadInstallationTicket();Extract();bool installed=RunInstaller();CheckCancelled();bool verified=false;
+   while(!verified){try{if(!installed)throw new InvalidOperationException("INSTALL_FAILED");Stage(clientType=="desktop"?"DESKTOP_VERIFY":"CODEX_VERIFY","INSTALLATION_VERIFY_FAILED");VerifyCore(true);Log("PASS",null);if(CiTest&&clientType=="desktop"&&providerType!="gemini")CiVerifyDesktopAppx();verified=true;}catch(Exception error){
+    CheckCancelled();if(CiTest){Log("FAILED",error);try{Console.Error.WriteLine("THZ_CI_RESULT=FAIL stage="+stage+" code="+errorCode);}catch{}Environment.Exit(2);}else{string reason=Failure(error);OnUI(delegate{window.ShowFailure(errorCode);});var choice=Choice("安装未完成",reason,new[]{"重试检测","重试安装","查看解决办法","联系客服","退出"});
+    if(choice=="重试检测"){installed=true;continue;}if(choice=="重试安装"){owned.Clear();Extract();installed=RunInstaller();continue;}if(choice=="联系客服"){Contact();continue;}if(choice=="查看解决办法"){Notice("请确认官方安装资源网络可用、不存在旧版安装冲突。\n不要关闭系统安全功能。\n诊断目录："+workspace);continue;}return;}
    }}
    Stage("CLEANUP","CLEANUP_MANIFEST_FAILED");Track(Path.Combine(workspace,"verification.xml"));Manifest(true);Track(Path.Combine(workspace,"cleanup-manifest.xml"));
-   var action=CiTest?"暂时保留":Choice(ProductName+" 已安装成功","✓ "+ProductName+" 已安装成功\n版本："+version+"\n是否清理本次安装的临时文件？应用及用户配置会保留。",new[]{"立即清理","暂时保留"});
+   var action=CiTest?"暂时保留":window.Ask(false,"");
    if(action!="立即清理"){CompleteAndOptionallyLaunch("临时文件已保留。\n下载的安装程序可手动删除，不影响已安装的应用。");if(CiTest)Environment.Exit(0);return;}
-   Stage("CODEX_VERIFY","PRE_CLEANUP_VERIFY_FAILED");Verify(false);Stage("CLEANUP","CLEANUP_SAFETY_CHECK_FAILED");Safety.Cleanup(workspace,owned);
+   Stage("CODEX_VERIFY","PRE_CLEANUP_VERIFY_FAILED");VerifyCore(false);Stage("CLEANUP","CLEANUP_SAFETY_CHECK_FAILED");Safety.Cleanup(workspace,owned);
    // Never traverse or remove untracked files, links, or directories recursively.
    Safety.NoLinks(workspace,temp);if(Directory.GetFileSystemEntries(temp).Length==0)Directory.Delete(temp,false);
    bool leftovers=Directory.GetFileSystemEntries(workspace).Length>0;if(!leftovers)Directory.Delete(workspace,false);
-   Stage("FINAL_VERIFY","POST_CLEANUP_VERIFY_FAILED");Verify(false);Log("PASS",null);CompleteAndOptionallyLaunch("清理后再次验证通过。\n应用与用户配置均已保留。"+(leftovers?"\n未追踪的文件已安全保留。":""));
-  }catch(Exception error){if(error is InvalidOperationException&&error.Message=="INSTALLATION_TICKET_TRUNCATED")errorCode="INSTALLATION_TICKET_TRUNCATED";if(CiTest){Log("FAILED",error);try{Console.Error.WriteLine("THZ_CI_RESULT=FAIL stage="+stage+" code="+errorCode);}catch{}Environment.Exit(1);}Notice(Failure(error));}
+   Stage("FINAL_VERIFY","POST_CLEANUP_VERIFY_FAILED");VerifyCore(false);Log("PASS",null);CompleteAndOptionallyLaunch("清理后再次验证通过。\n应用与用户配置均已保留。"+(leftovers?"\n未追踪的文件已安全保留。":""));
+  }catch(Exception error){if(cancelled){FinishCancellation();return;}if(error is InvalidOperationException&&error.Message=="INSTALLATION_TICKET_TRUNCATED")errorCode="INSTALLATION_TICKET_TRUNCATED";if(CiTest){Log("FAILED",error);try{Console.Error.WriteLine("THZ_CI_RESULT=FAIL stage="+stage+" code="+errorCode);}catch{}Environment.Exit(1);}if(window!=null)OnUI(delegate{window.ShowFailure(errorCode);});Notice(Failure(error));}
+ }
+
+ static void FinishCancellation(){
+  errorCode="USER_CANCELLED";Log("CANCELLED",null);Environment.ExitCode=2;
+  if(CiTest)Console.Error.WriteLine("THZ_CI_RESULT=FAIL stage="+stage+" code=USER_CANCELLED");
+  // Use the embedded Runner so reporting also works before extraction or after cleanup.
+  try{
+   if(installationTicket==null)installationTicket=LoadInstallationTicket();
+   var report=new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe"),
+    "-NoProfile -NonInteractive -Command \"& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))))\"");
+   report.UseShellExecute=false;report.CreateNoWindow=true;report.RedirectStandardInput=true;
+   report.EnvironmentVariables["THZ_REPORT_CANCEL"]="1";report.EnvironmentVariables.Remove("THZ_WAIT_FOR_JOB");
+   report.EnvironmentVariables["THZ_INSTALL_TICKET"]=installationTicket;
+   report.EnvironmentVariables["THZ_CANCEL_STAGE"]=stage;
+   using(var source=new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("Runner.ps1")))
+   using(var child=Process.Start(report)){
+    child.StandardInput.Write(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(source.ReadToEnd())));
+    child.StandardInput.Close();
+    if(!child.WaitForExit(25000))child.Kill();
+   }
+  }catch(Exception error){LogDetail("CANCEL_REPORT_FAILED",null,error);}
+  foreach(var entry in owned){
+   try{Safety.Cleanup(workspace,new List<OwnedFile>{entry});}
+   catch(Exception error){LogDetail("CANCEL_FILE_RETAINED",null,error);}
+  }
+  Notice("安装已取消。");
  }
 }

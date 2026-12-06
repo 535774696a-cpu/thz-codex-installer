@@ -28,14 +28,37 @@ touch "$LOG_TMP" 2>/dev/null || {
     exit 1
 }
 chmod 600 "$LOG_TMP" 2>/dev/null || true
+SECONDS=0
+terminal_ui=0
+if [ -t 0 ] && [ -t 1 ] && [ -z "${NO_COLOR+x}" ] && [ -z "${CI:-}" ] &&
+   [ "${GITHUB_ACTIONS:-}" != true ] && [ "${THZ_CI_TEST:-0}" != 1 ]; then
+    terminal_ui=1
+    exec 3>&1
+fi
 exec > >(tee -a "$LOG_TMP") 2>&1
 
+display_percent=-1
 write_step() {
-    printf '\n[%s/6] %s\n' "$1" "$2"
+    [ "$3" -gt "$display_percent" ] || return 0
+    display_percent=$3
+    local width=24 cols filled bar rest line
+    cols="${COLUMNS:-80}"
+    if [ "$terminal_ui" = 1 ]; then cols="$(tput cols 2>/dev/null || echo 80)"; fi
+    if [ "$cols" -lt 70 ]; then width=10; fi
+    filled=$((width * $3 / 100))
+    printf -v bar '%*s' "$filled" ''
+    printf -v rest '%*s' "$((width-filled))" ''
+    printf -v line '第 %d 步 · %s  [%s%s] %d%%  已用时 %02d:%02d' "$1" "$2" "${bar// /#}" "${rest// /-}" "$3" "$((SECONDS/60))" "$((SECONDS%60))"
+    if [ "$terminal_ui" = 1 ]; then
+        printf '\r\033[2K\033[32m%s\033[0m\n' "$line" >&3
+        printf '%s\n' "$line" >> "$LOG_TMP"
+    else
+        printf '%s\n' "$line"
+    fi
 }
 
 write_ok() {
-    printf '[OK] %s\n' "$1"
+    printf '[%s] %s ✓\n' "$(date +%T)" "$1"
 }
 
 write_warn() {
@@ -437,7 +460,7 @@ setup_install_proxy() {
     done
 
     if [ -n "$need_proxy_domains" ]; then
-        if [ -t 0 ] && [ "${GITHUB_ACTIONS:-}" != "true" ] && [ "${CI_SKIP_KEY_INPUT:-0}" != "1" ]; then
+        if [ "$terminal_ui" = 1 ] && [ "${CI_SKIP_KEY_INPUT:-0}" != "1" ]; then
             printf '\n%s\n' "检测到以下域名不可直接访问：$need_proxy_domains"
             printf '%s' "将使用临时下载通道（仅本次安装，不修改系统设置），是否继续？(Y/n)："
             IFS= read -r _confirm || _confirm="y"
@@ -584,6 +607,7 @@ install_from_official_script() {
         return 1
     }
 
+    write_step 3 "安装 Codex INSTALL" 50
     chmod 700 "$installer_tmp" 2>/dev/null || true
     mkdir -p "$BIN_DIR" || {
         rm -f "$installer_tmp" 2>/dev/null || true
@@ -678,6 +702,7 @@ install_from_github_release() {
     fi
     write_ok "GitHub Release 安装包 SHA256 校验通过"
 
+    write_step 3 "安装 Codex INSTALL" 50
     mkdir -p "$extract_dir" "$BIN_DIR" || {
         rm -f "$package_file" "$sums_file" 2>/dev/null || true
         return 1
@@ -766,6 +791,7 @@ install_codex_cli() {
 
     case "$EXISTING_CODEX" in
         local)
+            write_step 3 "安装 Codex INSTALL" 50
             write_ok "检测到有效的 ~/.local/bin/codex，直接复用：$CODEX_VERSION"
             return
             ;;
@@ -781,7 +807,7 @@ install_codex_cli() {
         write_ok "Codex CLI 已通过官方 install.sh 安装：$CODEX_VERSION"
     elif install_from_github_release; then
         write_ok "Codex CLI 已通过 GitHub 官方 Release 安装：$CODEX_VERSION"
-    elif install_from_npm; then
+    elif { write_step 3 "安装 Codex INSTALL" 50; install_from_npm; }; then
         write_ok "Codex CLI 已通过本机已有 npm 安装：$CODEX_VERSION"
     else
         fail_exit 3 "STEP3_CLI" "所有官方 Codex CLI 安装路线均失败。请检查网络后重试。"
@@ -830,10 +856,10 @@ verify_codex() {
 }
 
 printf '\n%s\n' '========================================'
-printf '%s\n' '  Codex AI 一键安装器（macOS）'
+printf '%s\n' 'Codex 一键安装器 / macOS 版 · 安装中'
 printf '%s\n' '========================================'
 
-# --ci-key-stdin is a compatibility no-op; DeepSeek key input moved to the standalone configurator.
+# Keep the legacy CI argument as a compatibility no-op.
 for script_arg in "$@"; do
     case "$script_arg" in
         --ci-key-stdin) : ;;
@@ -847,10 +873,7 @@ if [ -z "$INSTALL_TOKEN" ] || printf '%s' "$INSTALL_TOKEN" | grep -q 'INSTALL_TO
     fail_exit 1 "STEP1_CONFIG" "缺少安装授权，请回到安装网站重新下载安装包。"
 fi
 
-token_tail="$(printf '%s' "$INSTALL_TOKEN" | rev | cut -c1-4 | rev)"
-write_ok "已读取安装授权，长度：${#INSTALL_TOKEN}，末尾：****${token_tail}"
-
-write_step 1 "验证安装授权..."
+write_step 1 "环境检查 PREFLIGHT" 0
 api_start
 write_ok "授权验证成功"
 
@@ -896,25 +919,27 @@ write_ok "安装路线：$route_label"
 
 START_RESPONSE=""
 
-write_step 2 "检查系统和网络..."
+
 check_system
 # 先检测是否需要临时代理
 setup_install_proxy || write_warn "网络检测：直连与临时代理均不可用，后续下载可能失败"
 
-write_step 3 "安装或复用 Codex CLI..."
+write_step 2 "下载组件 DOWNLOAD" 10
 install_codex_cli
 
-write_step 4 "准备 Codex 配置目录..."
+write_step 4 "基础配置 CONFIG" 80
 mkdir -p "$CODEX_HOME" ||
     fail_exit 4 "STEP4_CONFDIR" "无法创建配置目录：$CODEX_HOME"
 chmod 700 "$CODEX_HOME" 2>/dev/null || true
 write_ok "配置目录已准备：$CODEX_HOME"
 
-write_step 5 "验证 Codex..."
+write_ok "配置目录检查通过，开始验证 Codex"
 verify_codex
 
-write_step 6 "完成..."
+write_step 5 "完成 DONE" 95
 api_complete
+write_step 5 "安装完成 DONE" 100
+write_ok "安装完成"
 
 printf '\n%s\n' '================================'
 # 清除临时下载代理
@@ -931,11 +956,10 @@ printf '\n安装器版本 %s，脚本结束。\n' "$INSTALLER_VERSION"
 
 post_install_text='Codex 已安装完成。
 
-如需配置 DeepSeek 模型，请运行单独的 DeepSeek 配置器，输入你自己的 API Key（Key 只保存在你自己的电脑上）。
-
+GPT会员代充 联系客服：89523844
 AI 会员代充站：https://wzyp.cn/shop/thz
 客服 QQ：89523844'
-if [ -t 0 ] && [ "${GITHUB_ACTIONS:-}" != "true" ] &&
+if [ "$terminal_ui" = 1 ] &&
    [ "${CI_SKIP_KEY_INPUT:-0}" != "1" ] && command -v osascript >/dev/null 2>&1; then
     dialog_result="$(osascript - "$post_install_text" 2>/dev/null <<'APPLESCRIPT'
 on run argv

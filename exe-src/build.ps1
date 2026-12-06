@@ -11,7 +11,7 @@ try {
     Write-Host "Creating stage directory: $stage"
     [System.IO.Directory]::CreateDirectory($stage) | Out-Null
 
-    foreach ($name in @('Safety.cs', 'Bootstrap.cs', 'Runner.ps1', 'InstallerLibrary.ps1')) {
+    foreach ($name in @('InstallerWindow.cs','Safety.cs', 'Bootstrap.cs', 'Runner.ps1', 'InstallerLibrary.ps1')) {
         $source = Join-Path $PSScriptRoot $name
         if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
             throw "Required source file not found: $source"
@@ -108,6 +108,7 @@ try {
             "-r:$formsRef" `
             "-r:$drawingRef" `
             '-out:THZ-Codex-Setup.exe' `
+            'InstallerWindow.cs' `
             'Safety.cs' `
             'Bootstrap.cs' `
             'Resources.cs' `
