@@ -1,0 +1,149 @@
+# 本工作流只做 UI 视觉验收，不替代 Staging Install Test；完成后按需删除。
+name: UI Screenshot Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    env:
+      STAGING_URL: https://codex.thz.quest/download?platform=windows&ci=1
+
+    steps:
+      - name: Check staging reachable
+        run: |
+          $resp = Invoke-WebRequest -Uri $env:STAGING_URL -UseBasicParsing -TimeoutSec 30
+          if ($resp.StatusCode -ne 200) { throw "Staging returned HTTP $($resp.StatusCode)." }
+          Write-Host "Staging returned HTTP 200."
+
+      - name: Download staging installer
+        run: |
+          New-Item -ItemType Directory -Path ci-artifacts -Force | Out-Null
+          $exe = Join-Path $PWD 'ci-artifacts\installer.exe'
+          Invoke-WebRequest -Uri $env:STAGING_URL -OutFile $exe -UseBasicParsing -TimeoutSec 60
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          if ($bytes.Length -ne 200704) { throw "Unexpected installer size: $($bytes.Length) bytes." }
+          if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw 'Missing MZ header.' }
+          $r = [Text.Encoding]::ASCII.GetString($bytes)
+          if (!($r -match 'THZ\-Codex\-Setup')) { throw 'Missing installer name marker.' }
+          Write-Host "Verified installer: $($bytes.Length) bytes, MZ header and name marker present."
+
+      - name: Run installer interactively and click through
+        run: |
+          $root = Join-Path $PWD 'ci-artifacts'
+          $shotDir = Join-Path $root 'screenshots'
+          $stopFile = Join-Path $env:RUNNER_TEMP 'installer-screenshots.stop'
+          $shotJob = $null
+          $process = $null
+          try {
+            $shotJob = Start-Job -ArgumentList $shotDir, $stopFile -ScriptBlock {
+              param($shotDir, $stopFile)
+              New-Item -ItemType Directory -Path $shotDir -Force | Out-Null
+              Add-Type -AssemblyName System.Drawing
+              Add-Type -AssemblyName System.Windows.Forms
+              $deadline = (Get-Date).AddMinutes(25)
+              for ($i = 1; (Get-Date) -lt $deadline; $i++) {
+                if (Test-Path -LiteralPath $stopFile) { break }
+                $bmp = $null
+                $g = $null
+                try {
+                  $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                  $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+                  $g = [System.Drawing.Graphics]::FromImage($bmp)
+                  $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                  $path = Join-Path $shotDir ('shot-{0:D3}.png' -f $i)
+                  $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+                } catch {
+                  Write-Warning "Screenshot $i failed: $_"
+                } finally {
+                  if ($g) { $g.Dispose() }
+                  if ($bmp) { $bmp.Dispose() }
+                }
+                Start-Sleep -Seconds 20
+              }
+            }
+            Add-Type -AssemblyName UIAutomationClient
+            Add-Type -AssemblyName UIAutomationTypes
+            $process = Start-Process -FilePath (Join-Path $root 'installer.exe') -PassThru `
+              -RedirectStandardOutput (Join-Path $root 'installer.stdout.log') `
+              -RedirectStandardError (Join-Path $root 'installer.stderr.log')
+            # Keep a handle for ExitCode on Windows PowerShell 5.1.
+            $null = $process.Handle
+
+            function Wait-Control($name, $seconds) {
+              $element = [System.Windows.Automation.AutomationElement]
+              $condition = [System.Windows.Automation.AndCondition]::new(
+                [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, $name),
+                [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $process.Id),
+                [System.Windows.Automation.PropertyCondition]::new($element::IsEnabledProperty, $true))
+              $deadline = (Get-Date).AddSeconds($seconds)
+              do {
+                $control = $element::RootElement.FindFirst(
+                  [System.Windows.Automation.TreeScope]::Descendants, $condition)
+                if ($control) { return $control }
+                if ($process.HasExited) { break }
+                Start-Sleep -Seconds 5
+              } while ((Get-Date) -lt $deadline)
+              Write-Host "BUTTON NOT FOUND: $name"
+            }
+
+            $invoke = [System.Windows.Automation.InvokePattern]::Pattern
+            $keep = Wait-Control '暂时保留' 300
+            if (!$keep) { return }
+            Start-Sleep -Seconds 25
+            $keep.GetCurrentPattern($invoke).Invoke()
+
+            $open = Wait-Control '打开 Codex' 180
+            if (!$open) { return }
+            Start-Sleep -Seconds 25
+            $checkbox = Wait-Control '安装完成后打开 Codex' 10
+            if (!$checkbox) { return }
+            $toggle = $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            if ($toggle.Current.ToggleState -ne 'On') { throw 'Launch checkbox should start checked.' }
+            $toggle.Toggle()
+            $done = Wait-Control '完成' 10
+            if (!$done) { return }
+            Start-Sleep -Seconds 25
+            $toggle.Toggle()
+            $open = Wait-Control '打开 Codex' 10
+            if (!$open) { return }
+            $open.GetCurrentPattern($invoke).Invoke()
+
+            if ($process.WaitForExit(90000)) {
+              Write-Host "Installer exited with code $($process.ExitCode)."
+            } else {
+              Stop-Process -Id $process.Id -Force
+              Write-Host 'installer did not exit, killed'
+            }
+          } finally {
+            New-Item -ItemType File -Path $stopFile -Force | Out-Null
+            if ($shotJob) {
+              Stop-Job -Job $shotJob
+              Receive-Job -Job $shotJob -ErrorAction Continue
+              Remove-Job -Job $shotJob
+            }
+            if ($process -and !$process.HasExited) {
+              Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Collect installer logs
+        if: always()
+        run: |
+          $logs = Join-Path $env:LOCALAPPDATA 'THZ\InstallerLogs'
+          if (Test-Path -LiteralPath $logs -PathType Container) {
+            Copy-Item -LiteralPath $logs -Destination 'ci-artifacts\InstallerLogs' -Recurse -Force
+          }
+
+      - name: Collect artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshot-test
+          path: ci-artifacts/**
+          if-no-files-found: warn
