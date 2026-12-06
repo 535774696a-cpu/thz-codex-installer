@@ -12,14 +12,14 @@ jobs:
       run:
         shell: powershell
     env:
-      STAGING_URL: https://codex.thz.quest/download?platform=windows&ci=1
+      STAGING_URL: http://64.83.12.62:18081/api/installer/download-win
 
     steps:
       - name: Check staging reachable
         run: |
-          $resp = Invoke-WebRequest -Uri $env:STAGING_URL -UseBasicParsing -TimeoutSec 30
+          $resp = Invoke-WebRequest -Uri 'http://64.83.12.62:18081/healthz' -UseBasicParsing -TimeoutSec 30
           if ($resp.StatusCode -ne 200) { throw "Staging returned HTTP $($resp.StatusCode)." }
-          Write-Host "Staging returned HTTP 200."
+          Write-Host "Staging returned HTTP 200: $($resp.Content)"
 
       - name: Download staging installer
         run: |
