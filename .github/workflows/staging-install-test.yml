@@ -55,49 +55,51 @@ jobs:
           $stderrPath = Join-Path $env:RUNNER_TEMP 'installer.stderr.log'
           $metadataPath = Join-Path $env:RUNNER_TEMP 'installer-artifact-paths.txt'
           $shotDir = Join-Path $PWD 'ci-artifacts\screenshots'
-          New-Item -ItemType Directory -Path $shotDir -Force | Out-Null
           $env:THZ_CI_TEST = '1'
 
-          $process = Start-Process `
-            -FilePath (Resolve-Path '.\THZ-Codex-Setup.exe') `
-            -PassThru `
-            -RedirectStandardOutput $stdoutPath `
-            -RedirectStandardError $stderrPath
+          $stopFile = Join-Path $env:RUNNER_TEMP 'installer-screenshots.stop'
+          $shotJob = $null
+          try {
+            $shotJob = Start-Job -ArgumentList $shotDir, $stopFile -ScriptBlock {
+              param($shotDir, $stopFile)
+              $ErrorActionPreference = 'Stop'
+              try {
+                New-Item -ItemType Directory -Path $shotDir -Force | Out-Null
+                Add-Type -AssemblyName System.Drawing
+                Add-Type -AssemblyName System.Windows.Forms
+                $deadline = (Get-Date).AddMinutes(25)
+                for ($i = 1; $i -le 30; $i++) {
+                  Start-Sleep -Seconds 20
+                  if ((Test-Path -LiteralPath $stopFile) -or (Get-Date) -ge $deadline) { break }
+                  $bmp = $null
+                  $g = $null
+                  try {
+                    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                    $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+                    $g = [System.Drawing.Graphics]::FromImage($bmp)
+                    $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                    $path = Join-Path $shotDir ('shot-{0:D3}.png' -f $i)
+                    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+                  } catch {} finally {
+                    if ($g) { $g.Dispose() }
+                    if ($bmp) { $bmp.Dispose() }
+                  }
+                }
+              } catch {}
+            }
+          } catch {}
 
-          # Best-effort screenshots while the installer runs. A failed
-          # screenshot must never fail the install test.
-          Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
-          Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
-          function Save-Screenshot([string]$path) {
-            try {
-              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-              $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
-              $g = [System.Drawing.Graphics]::FromImage($bmp)
-              $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-              $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
-              $g.Dispose()
-              $bmp.Dispose()
-              Write-Host "Screenshot saved: $path"
-            } catch {
-              Write-Host "Screenshot failed: $_"
+          try {
+            $process = Start-Process -FilePath (Resolve-Path '.\THZ-Codex-Setup.exe') -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+            $exitCode = $process.ExitCode
+            Write-Host "Installer exited with code $exitCode."
+          } finally {
+            New-Item -ItemType File -Path $stopFile -Force -ErrorAction SilentlyContinue | Out-Null
+            if ($shotJob) {
+              Stop-Job -Job $shotJob -ErrorAction SilentlyContinue
+              Remove-Job -Job $shotJob -ErrorAction SilentlyContinue
             }
           }
-
-          $shotIndex = 0
-          $deadline = (Get-Date).AddMinutes(25)
-          while (-not $process.HasExited -and (Get-Date) -lt $deadline) {
-            Start-Sleep -Seconds 20
-            $shotIndex++
-            if ($shotIndex -le 30) {
-              Save-Screenshot (Join-Path $shotDir ("shot-{0:D3}.png" -f $shotIndex))
-            }
-          }
-          # Always wait before reading ExitCode: a -PassThru process object
-          # does not reliably report ExitCode until WaitForExit has run,
-          # even when HasExited is already true.
-          $process.WaitForExit()
-          $exitCode = $process.ExitCode
-          Write-Host "Installer exited with code $exitCode."
 
           $stdout = if (Test-Path -LiteralPath $stdoutPath) {
             Get-Content -LiteralPath $stdoutPath -Raw
