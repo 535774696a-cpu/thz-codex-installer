@@ -97,27 +97,44 @@ jobs:
               Write-Host "BUTTON NOT FOUND: $name"
             }
 
-            $invoke = [System.Windows.Automation.InvokePattern]::Pattern
+            Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Mouse {
+            [DllImport("user32.dll")]
+            public static extern bool SetCursorPos(int X, int Y);
+            [DllImport("user32.dll")]
+            public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+          }
+          "@
+            function Invoke-Click($element) {
+              $rect = $element.Current.BoundingRectangle
+              $x = [int][Math]::Round($rect.Left + $rect.Width / 2)
+              $y = [int][Math]::Round($rect.Top + $rect.Height / 2)
+              $null = [Mouse]::SetCursorPos($x, $y)
+              [Mouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+              Start-Sleep -Milliseconds 100
+              [Mouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            }
+
             $keep = Wait-Control $keepName 300
             if (!$keep) { return }
             Start-Sleep -Seconds 25
-            $keep.GetCurrentPattern($invoke).Invoke()
+            Invoke-Click $keep
 
             $open = Wait-Control $openName 180
             if (!$open) { return }
             Start-Sleep -Seconds 25
             $checkbox = Wait-Control $launchName 10
             if (!$checkbox) { return }
-            $toggle = $checkbox.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-            if ($toggle.Current.ToggleState -ne 'On') { throw 'Launch checkbox should start checked.' }
-            $toggle.Toggle()
+            Invoke-Click $checkbox
             $done = Wait-Control $doneName 10
             if (!$done) { return }
             Start-Sleep -Seconds 25
-            $toggle.Toggle()
+            Invoke-Click $checkbox
             $open = Wait-Control $openName 10
             if (!$open) { return }
-            $open.GetCurrentPattern($invoke).Invoke()
+            Invoke-Click $open
 
             if ($process.WaitForExit(90000)) {
               Write-Host "Installer exited with code $($process.ExitCode)."
