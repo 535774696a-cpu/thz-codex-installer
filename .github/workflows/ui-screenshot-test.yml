@@ -27,7 +27,8 @@ jobs:
           $exe = Join-Path $PWD 'ci-artifacts\installer.exe'
           Invoke-WebRequest -Uri $env:STAGING_URL -OutFile $exe -UseBasicParsing -TimeoutSec 60
           $bytes = [IO.File]::ReadAllBytes($exe)
-          if ($bytes.Length -ne 200704) { throw "Unexpected installer size: $($bytes.Length) bytes." }
+          # Stamped exe = 200704-byte template + 80-byte ticket stamp.
+          if ($bytes.Length -ne 200784) { throw "Unexpected installer size: $($bytes.Length) bytes." }
           if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw 'Missing MZ header.' }
           $r = [Text.Encoding]::ASCII.GetString($bytes)
           if (!($r -match 'THZ\-Codex\-Setup')) { throw 'Missing installer name marker.' }
