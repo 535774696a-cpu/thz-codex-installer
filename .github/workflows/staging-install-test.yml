@@ -92,9 +92,10 @@ jobs:
               Save-Screenshot (Join-Path $shotDir ("shot-{0:D3}.png" -f $shotIndex))
             }
           }
-          if (-not $process.HasExited) {
-            $process.WaitForExit()
-          }
+          # Always wait before reading ExitCode: a -PassThru process object
+          # does not reliably report ExitCode until WaitForExit has run,
+          # even when HasExited is already true.
+          $process.WaitForExit()
           $exitCode = $process.ExitCode
           Write-Host "Installer exited with code $exitCode."
 
@@ -200,7 +201,10 @@ jobs:
                   $failure.Groups[2].Value
               )
             } else {
-              Write-Error 'Installer failure marker did not provide stage/errorCode.'
+              Write-Error (
+                'Workflow assertion failed (installer exit code: {0}); ' -f $exitCode +
+                'no THZ_CI_RESULT=FAIL marker in installer output.'
+              )
             }
             throw
           }
