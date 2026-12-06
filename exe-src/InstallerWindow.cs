@@ -117,7 +117,7 @@ public static partial class Bootstrap {
             shop.Click+=delegate { try { Process.Start(new ProcessStartInfo("https://wzyp.cn/shop/thz"){UseShellExecute=true}); } catch { Notice("浏览器打开失败，请访问 https://wzyp.cn/shop/thz"); } };
             launch.SetBounds(24,423,269,37); launch.Text="安装完成后打开 Codex"; launch.Checked=true; launch.Visible=false;
             Controls.Add(launch);
-            launch.CheckedChanged+=delegate { primary.Text=launch.Checked?"打开 "+ProductName:"完成"; };
+            launch.CheckedChanged+=delegate { primary.Text=launch.Checked?"打开 "+Bootstrap.ProductName:"完成"; };
             primary.Click+=delegate { if(choosing) Respond(primary.Text); };
             secondary.Click+=delegate { if(choosing) Respond(secondary.Text); else CancelInstall(); };
             FormClosing+=delegate(object sender,FormClosingEventArgs e) {
@@ -197,8 +197,8 @@ public static partial class Bootstrap {
                     installationComplete=true; elapsed.Stop(); timer.Stop();
                     MoveTo(4,"安装完成",100); Append("安装完成",true); status.Text="Windows 版 · 安装完成";
                     footer.Text="GPT会员代充 联系客服：89523844"; Append(detail,true);
-                    shop.Visible=launch.Visible=true; launch.Text="安装完成后打开 "+ProductName;
-                    secondary.Visible=false; primary.Text="打开 "+ProductName;
+                    shop.Visible=launch.Visible=true; launch.Text="安装完成后打开 "+Bootstrap.ProductName;
+                    secondary.Visible=false; primary.Text="打开 "+Bootstrap.ProductName;
                 } else {
                     MoveTo(4,"安装验证通过",95); Append("安装验证通过",true);
                     footer.Text="是否清理本次安装的临时文件？应用及用户配置会保留。";
