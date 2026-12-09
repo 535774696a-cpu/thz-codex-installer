@@ -112,8 +112,8 @@ function Invoke-LicenseRequest {
     } catch {
         throw 'BASE_URL 配置错误：无法解析服务地址。'
     }
-    if ($baseUri.Scheme -ne 'https' -or $baseUri.DnsSafeHost -cne 'codex.thz.quest') {
-        throw 'BASE_URL 配置错误：服务地址必须为 https://codex.thz.quest。'
+    if ($baseUri.Scheme -ne 'https' -or $baseUri.DnsSafeHost -cne 'codex.16688.lat') {
+        throw 'BASE_URL 配置错误：服务地址必须为 https://codex.16688.lat。'
     }
 
     Set-DiagnosticStage $Operation ($Operation+'_FAILED')

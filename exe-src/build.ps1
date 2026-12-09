@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$BaseUrl = 'https://codex.thz.quest',
+    [string]$BaseUrl = 'https://codex.16688.lat',
     [string]$OutDir = (Join-Path $PSScriptRoot 'dist'),
     [switch]$TestHook
 )
@@ -47,8 +47,8 @@ try {
     if ($runnerText.Contains("`r`n")) { $runnerEol = "`r`n" } else { $runnerEol = "`n" }
     # Match the entire production guard, including its error, to avoid patching unrelated checks.
     $licenseGuard = [string]::Join($runnerEol, @(
-        '    if ($baseUri.Scheme -ne ''https'' -or $baseUri.DnsSafeHost -cne ''codex.thz.quest'') {'
-        '        throw ''BASE_URL 配置错误：服务地址必须为 https://codex.thz.quest。'''
+        '    if ($baseUri.Scheme -ne ''https'' -or $baseUri.DnsSafeHost -cne ''codex.16688.lat'') {'
+        '        throw ''BASE_URL 配置错误：服务地址必须为 https://codex.16688.lat。'''
         '    }'
     ))
     $licenseGuardPattern = [regex]::Escape($licenseGuard)

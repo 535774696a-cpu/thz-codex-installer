@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "构建模式：test=测试包(staging 地址+TestHook)，production=生产包(https://codex.thz.quest，无 TestHook)"
+        description: "构建模式：test=测试包(staging 地址+TestHook)，production=生产包(https://codex.16688.lat，无 TestHook)"
         required: false
         default: "test"
         type: choice
@@ -81,8 +81,8 @@ jobs:
             $mode = 'test'
           }
           if ($mode -eq 'production') {
-            Write-Host 'Production build: BaseUrl=https://codex.thz.quest, no TestHook'
-            .\exe-src\build.ps1 -BaseUrl 'https://codex.thz.quest' -OutDir (Join-Path $PWD 'dist')
+            Write-Host 'Production build: BaseUrl=https://codex.16688.lat, no TestHook'
+            .\exe-src\build.ps1 -BaseUrl 'https://codex.16688.lat' -OutDir (Join-Path $PWD 'dist')
           } else {
             Write-Host 'Test build: BaseUrl=http://64.83.12.62:18081, with TestHook'
             .\exe-src\build.ps1 -BaseUrl 'http://64.83.12.62:18081' -TestHook -OutDir (Join-Path $PWD 'dist')

@@ -1,7 +1,7 @@
 name: Prod Install Test
 
 # Smoke test of the production installer served by the live site:
-# download the production exe from https://codex.thz.quest, run it in
+# download the production exe from https://codex.16688.lat, run it in
 # CI test mode, and assert a full install succeeds. No build, no token
 # minting, no ticket stamping: the production exe already carries the
 # free ticket stamped by the server. No DeepSeek key is set on purpose;
@@ -27,7 +27,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $exePath = Join-Path $PWD 'THZ-Codex-Setup.exe'
           Invoke-WebRequest `
-            -Uri 'https://codex.thz.quest/api/installer/download-win' `
+            -Uri 'https://codex.16688.lat/api/installer/download-win' `
             -OutFile $exePath
           $info = Get-Item -LiteralPath $exePath
           if ($info.Length -le 10000) {
