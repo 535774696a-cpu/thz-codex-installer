@@ -956,9 +956,7 @@ printf '\n安装器版本 %s，脚本结束。\n' "$INSTALLER_VERSION"
 
 post_install_text='Codex 已安装完成。
 
-GPT会员代充 联系客服：89523844
-AI 会员代充站：https://wzyp.cn/shop/thz
-客服 QQ：89523844'
+Codex 需 Plus 及以上会员才能使用。如遇网络配置、账号订阅问题，或需开通会员（付费），请联系客服 QQ：89523844，或前往店铺自助开通：https://wzyp.cn/shop/thz'
 if [ "$terminal_ui" = 1 ] &&
    [ "${CI_SKIP_KEY_INPUT:-0}" != "1" ] && command -v osascript >/dev/null 2>&1; then
     dialog_result="$(osascript - "$post_install_text" 2>/dev/null <<'APPLESCRIPT'

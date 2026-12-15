@@ -196,7 +196,8 @@ public static partial class Bootstrap {
                 if(finish) {
                     installationComplete=true; elapsed.Stop(); timer.Stop();
                     MoveTo(4,"安装完成",100); Append("安装完成",true); status.Text="Windows 版 · 安装完成";
-                    footer.Text="GPT会员代充 联系客服：89523844"; Append(detail,true);
+                    footer.Text="Codex 需 Plus 及以上会员才能使用；如遇网络配置、账号订阅问题，或需开通会员（付费），\n请联系客服 QQ：89523844，或点「打开代充站」自助开通。"; Append(detail,true);
+                    Append("Codex 需 Plus 及以上会员才能使用，开通会员/网络/订阅问题联系客服 QQ：89523844",true);
                     shop.Visible=launch.Visible=true; launch.Text="安装完成后打开 "+Bootstrap.ProductName;
                     secondary.Visible=false; primary.Text="打开 "+Bootstrap.ProductName;
                 } else {
