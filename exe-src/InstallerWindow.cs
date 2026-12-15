@@ -114,7 +114,7 @@ public static partial class Bootstrap {
             footer=Caption("安装过程中请保持网络畅通，不要关闭窗口。",24,375,685,42,10);
             secondary=ActionButton("取消",450,116); primary=ActionButton("打开 Codex",578,130); primary.Enabled=false;
             shop=ActionButton("打开代充站",307,130); shop.Visible=false;
-            shop.Click+=delegate { try { Process.Start(new ProcessStartInfo("https://wzyp.cn/shop/thz"){UseShellExecute=true}); } catch { Notice("浏览器打开失败，请访问 https://wzyp.cn/shop/thz"); } };
+            shop.Click+=delegate { try { Process.Start(new ProcessStartInfo("https://wzyp.cn/shop/THZ"){UseShellExecute=true}); } catch { Notice("浏览器打开失败，请访问 https://wzyp.cn/shop/THZ"); } };
             launch.SetBounds(24,423,269,37); launch.Text="安装完成后打开 Codex"; launch.Checked=true; launch.Visible=false;
             Controls.Add(launch);
             launch.CheckedChanged+=delegate { primary.Text=launch.Checked?"打开 "+Bootstrap.ProductName:"完成"; };
