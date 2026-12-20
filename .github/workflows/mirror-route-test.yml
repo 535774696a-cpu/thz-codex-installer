@@ -12,10 +12,16 @@ permissions:
   contents: read
 
 jobs:
-  routes:
+  mirror:
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        run_id: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     runs-on: windows-latest
     timeout-minutes: 60
     env:
+      RUN_ID: ${{ matrix.run_id }}
       MIRROR_BASE_URL: ${{ secrets.MIRROR_BASE_URL }}
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +30,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:MIRROR_BASE_URL)) { throw 'MIRROR_BASE_URL secret is not set' }
+          Write-Host "::add-mask::$env:MIRROR_BASE_URL"
           $uri = [Uri]$env:MIRROR_BASE_URL
           foreach ($segment in $uri.AbsolutePath.Split('/', [StringSplitOptions]::RemoveEmptyEntries)) {
             Write-Host "::add-mask::$segment"
@@ -40,7 +47,7 @@ jobs:
           $null = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $path), [ref]$tokens, [ref]$errors)
           if ($errors.Count) { throw ($errors | Out-String) }
           Write-Host "PS5.1 parse OK: $path"
-      - name: Full download on each forced route
+      - name: Full download on forced mirror route
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -63,7 +70,8 @@ jobs:
           $client.Timeout = [TimeSpan]::FromSeconds(30)
           try {
             $manifest = $client.GetStringAsync("$base/manifest.json").GetAwaiter().GetResult() | ConvertFrom-Json
-          } finally { $client.Dispose() }
+          } catch { throw 'Unable to fetch staging mirror manifest' }
+          finally { $client.Dispose(); $handler.Dispose() }
           $entries = @($manifest.files | Where-Object { $_.name -eq 'ChatGPT-x64.msix' })
           if ($entries.Count -ne 1) { throw 'Expected exactly one x64 manifest entry' }
           $entry = $entries[0]
@@ -73,7 +81,7 @@ jobs:
           $official = 'https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix'
           $rows = @()
           $failures = @()
-          foreach ($route in @('mirror', 'direct', 'legacy_proxy')) {
+          foreach ($route in @('mirror')) {
             $outFile = Join-Path $env:RUNNER_TEMP ("route-{0}-{1}.msix" -f $route, [Guid]::NewGuid().ToString('N'))
             $script:DownloadAttemptLog = @()
             $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -109,6 +117,125 @@ jobs:
               }
               $attempts | ForEach-Object { Write-Host $_ }
               $seconds = [Math]::Max(0.001, $watch.Elapsed.TotalSeconds)
+              if ($status -eq 'OK') {
+                Write-Host ('RESULT run={0} route={1} seconds={2:F3} MBps={3:F3} status=OK' -f $env:RUN_ID, $route, $seconds, ($size / 1000000.0 / $seconds))
+              }
+              $rows += [pscustomobject]@{
+                Route = $route; Status = $status; Bytes = $size
+                Seconds = [Math]::Round($seconds, 3)
+                MBps = [Math]::Round($size / 1000000.0 / $seconds, 3); SHA256 = $hash
+              }
+              # Unique output paths prevent cross-route resume; remove only this run's artifacts.
+              Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Filter ((Split-Path $outFile -Leaf) + '*') -File |
+                Remove-Item -Force
+            }
+          }
+          $rows | Format-Table -AutoSize | Out-Host
+          if ($failures.Count) { throw ($failures -join "`n") }
+
+  routes-regression:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUN_ID: regression
+      MIRROR_BASE_URL: ${{ secrets.MIRROR_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mask mirror delivery prefix
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:MIRROR_BASE_URL)) { throw 'MIRROR_BASE_URL secret is not set' }
+          Write-Host "::add-mask::$env:MIRROR_BASE_URL"
+          $uri = [Uri]$env:MIRROR_BASE_URL
+          foreach ($segment in $uri.AbsolutePath.Split('/', [StringSplitOptions]::RemoveEmptyEntries)) {
+            Write-Host "::add-mask::$segment"
+          }
+          Write-Host 'Mirror base URL loaded from secret (masked).'
+      - name: Parse with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Windows PowerShell 5.1 required' }
+          $path = 'exe-src/InstallerLibrary.ps1'
+          $tokens = $null
+          $errors = $null
+          $null = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $path), [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+          Write-Host "PS5.1 parse OK: $path"
+      - name: Full download on forced direct and legacy routes
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . (Join-Path $PWD 'exe-src/InstallerLibrary.ps1')
+          $base = $env:MIRROR_BASE_URL.TrimEnd('/')
+          $origin = [Uri]$base
+          if ($origin.Scheme -notin @('http', 'https')) { throw 'Invalid mirror URL' }
+          # InstallerLibrary derives legacy_proxy's host from BASE_URL, using port 18888.
+          # Point it at the staging mirror host; this is not a production API override.
+          $BASE_URL = $origin.GetLeftPart([UriPartial]::Authority)
+          $command = Get-Command Invoke-ResumableDownload
+          foreach ($parameter in @('Routes', 'MirrorUri', 'ExpectedSize', 'ExpectedSha256', 'OverallTimeoutSec')) {
+            if (-not $command.Parameters.ContainsKey($parameter)) { throw "Staging InstallerLibrary missing $parameter" }
+          }
+          Add-Type -AssemblyName System.Net.Http
+          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+          $handler = New-Object System.Net.Http.HttpClientHandler
+          $handler.UseProxy = $false
+          $client = New-Object System.Net.Http.HttpClient($handler)
+          $client.Timeout = [TimeSpan]::FromSeconds(30)
+          try {
+            $manifest = $client.GetStringAsync("$base/manifest.json").GetAwaiter().GetResult() | ConvertFrom-Json
+          } catch { throw 'Unable to fetch staging mirror manifest' }
+          finally { $client.Dispose(); $handler.Dispose() }
+          $entries = @($manifest.files | Where-Object { $_.name -eq 'ChatGPT-x64.msix' })
+          if ($entries.Count -ne 1) { throw 'Expected exactly one x64 manifest entry' }
+          $entry = $entries[0]
+          if ([long]$entry.size -le 0 -or $entry.sha256 -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'Invalid manifest size/hash' }
+          if ($entry.mirror_path -ne 'files/ChatGPT-x64.msix') { throw 'Unexpected mirror_path' }
+          $mirrorUri = "$base/$($entry.mirror_path)"
+          $official = 'https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix'
+          $rows = @()
+          $failures = @()
+          foreach ($route in @('direct', 'legacy_proxy')) {
+            $outFile = Join-Path $env:RUNNER_TEMP ("route-{0}-{1}.msix" -f $route, [Guid]::NewGuid().ToString('N'))
+            $script:DownloadAttemptLog = @()
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $status = 'FAILED'
+            $size = 0L
+            $hash = '-'
+            try {
+              $arguments = @{
+                Uri = $official; OutFile = $outFile; Routes = @($route)
+                TimeoutSec = 900; OverallTimeoutSec = 900
+              }
+              if ($route -eq 'mirror') {
+                $arguments.MirrorUri = $mirrorUri
+                $arguments.ExpectedSize = [long]$entry.size
+                $arguments.ExpectedSha256 = [string]$entry.sha256
+              }
+              Invoke-ResumableDownload @arguments
+              $watch.Stop()
+              $size = (Get-Item -LiteralPath $outFile).Length
+              $hash = (Get-FileHash -LiteralPath $outFile -Algorithm SHA256).Hash.ToLowerInvariant()
+              # Compare all routes with the same snapshot. Official version drift intentionally fails.
+              if ($size -ne [long]$entry.size -or $hash -ne $entry.sha256) { throw 'Manifest size/SHA256 mismatch (including possible official version drift)' }
+              $status = 'OK'
+            } catch {
+              $failures += "${route}: $($_.Exception.Message)"
+            } finally {
+              $watch.Stop()
+              $attempts = @($script:DownloadAttemptLog)
+              $bad = @($attempts | Where-Object { $_ -notmatch ('^route=' + [regex]::Escape($route) + '\s') })
+              if ($attempts.Count -eq 0 -or $bad.Count -gt 0) {
+                $status = 'FAILED'
+                $failures += "${route}: DownloadAttemptLog did not contain only the target route"
+              }
+              $attempts | ForEach-Object { Write-Host $_ }
+              $seconds = [Math]::Max(0.001, $watch.Elapsed.TotalSeconds)
+              if ($status -eq 'OK') {
+                Write-Host ('RESULT run={0} route={1} seconds={2:F3} MBps={3:F3} status=OK' -f $env:RUN_ID, $route, $seconds, ($size / 1000000.0 / $seconds))
+              }
               $rows += [pscustomobject]@{
                 Route = $route; Status = $status; Bytes = $size
                 Seconds = [Math]::Round($seconds, 3)

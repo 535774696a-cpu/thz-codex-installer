@@ -47,7 +47,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$ScriptVersion = '4.6.4.0'
+$ScriptVersion = '4.6.5.0'
 # Microsoft-owned aka.ms links, downloaded and manifest-verified on 2026-10-19.
 $THZ_VCLIBS_URL_X64 = 'https://aka.ms/Microsoft.VCLibs.x64.14.00.Desktop.appx'
 $THZ_VCLIBS_URL_ARM64 = 'https://aka.ms/Microsoft.VCLibs.arm64.14.00.Desktop.appx'
@@ -700,13 +700,15 @@ function Get-DesktopMirrorManifest {
         [string]$ManifestUri = ''
     )
 
+    if ([string]::IsNullOrWhiteSpace($script:InstallToken)) { return $null }
+
     $handler = $client = $cancel = $response = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
         if ($TimeoutSec -le 0) { return $null }
         Add-Type -AssemblyName System.Net.Http
         if ([string]::IsNullOrWhiteSpace($ManifestUri)) {
-            $ManifestUri = '{0}/api/installer/desktop-manifest?arch={1}' -f $BASE_URL.TrimEnd('/'), $Arch
+            $ManifestUri = '{0}/api/installer/desktop-manifest?arch={1}&install_token={2}' -f $BASE_URL.TrimEnd('/'), $Arch, [Uri]::EscapeDataString($script:InstallToken)
         }
         $handler = New-Object System.Net.Http.HttpClientHandler
         $handler.UseProxy = $false
@@ -822,14 +824,15 @@ function Invoke-ResumableDownload {
         [Parameter(Mandatory = $true)][string]$OutFile,
         [ValidateRange(1, 2147483647)][int]$TimeoutSec = 600,
         [ValidateNotNullOrEmpty()]
-        [ValidateSet('direct', 'embedded_proxy', 'mirror', 'legacy_proxy', 'legacy_proxy_us')]
-        [string[]]$Routes = @('direct', 'embedded_proxy', 'legacy_proxy', 'legacy_proxy_us'),
+        [ValidateSet('direct', 'embedded_proxy', 'mirror', 'legacy_proxy')]
+        [string[]]$Routes = @('direct', 'embedded_proxy', 'legacy_proxy'),
         [string]$MirrorUri = '',
         [long]$ExpectedSize = 0,
         [string]$ExpectedSha256 = '',
         [ValidateRange(0, 2147483647)][int]$OverallTimeoutSec = 0
     )
 
+    $script:LastDownloadRoute = ''
     Add-Type -AssemblyName System.Net.Http
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     if (-not (Get-Variable -Name DownloadAttemptLog -Scope Script -ErrorAction SilentlyContinue)) {
@@ -902,8 +905,6 @@ function Invoke-ResumableDownload {
                         $startingEmbeddedProxy = $true
                         $proxyUrl = Start-EmbeddedProxy
                         $startingEmbeddedProxy = $false
-                    } elseif ($route -eq 'legacy_proxy_us') {
-                        $proxyUrl = 'http://us.thz.quest:18888'
                     } else {
                         $baseServerUri = New-Object System.Uri($BASE_URL)
                         $proxyUrl = 'http://{0}:18888' -f $baseServerUri.Host
@@ -1060,7 +1061,10 @@ function Invoke-ResumableDownload {
                 if ($result -ne 'ok') { $attemptEntry += ' msg=' + $attemptMessage }
                 $script:DownloadAttemptLog += $attemptEntry
             }
-            if ($succeeded) { return }
+            if ($succeeded) {
+                $script:LastDownloadRoute = $route
+                return
+            }
             if ($OverallTimeoutSec -gt 0 -and $overallClock.Elapsed.TotalSeconds -ge $OverallTimeoutSec) {
                 $routeErrors['overall'] = '整体下载超时'
                 break downloadRoutes
@@ -1068,7 +1072,45 @@ function Invoke-ResumableDownload {
             if ($route -eq 'mirror' -and [string]::IsNullOrWhiteSpace($MirrorUri)) { break }
         }
     }
-    throw ('境外资源下载失败。直连错误：{0}；内置代理错误：{1}；镜像错误：{2}；备用代理错误：{3}；备用代理2错误：{4}；整体预算错误：{5}' -f $routeErrors['direct'], $routeErrors['embedded_proxy'], $routeErrors['mirror'], $routeErrors['legacy_proxy'], $routeErrors['legacy_proxy_us'], $routeErrors['overall'])
+    throw ('境外资源下载失败。直连错误：{0}；内置代理错误：{1}；镜像错误：{2}；备用代理错误：{3}；整体预算错误：{4}' -f $routeErrors['direct'], $routeErrors['embedded_proxy'], $routeErrors['mirror'], $routeErrors['legacy_proxy'], $routeErrors['overall'])
+}
+
+function Send-DownloadReport {
+    param(
+        [string]$Route,
+        [bool]$Ok,
+        [double]$Seconds,
+        [long]$Bytes
+    )
+
+    $handler = $client = $content = $response = $null
+    try {
+        if ([string]::IsNullOrWhiteSpace($script:InstallToken) -or
+            $Route -cnotin @('direct', 'embedded_proxy', 'mirror', 'legacy_proxy')) { return }
+        Add-Type -AssemblyName System.Net.Http
+        $body = @{
+            install_token = $script:InstallToken
+            route = $Route
+            ok = $Ok
+            seconds = $Seconds
+            bytes = $Bytes
+            installer_version = $ScriptVersion
+        } | ConvertTo-Json -Compress -ErrorAction Stop
+        $handler = New-Object System.Net.Http.HttpClientHandler
+        $handler.UseProxy = $false
+        $client = New-Object System.Net.Http.HttpClient($handler)
+        $client.Timeout = [TimeSpan]::FromSeconds(3)
+        $content = New-Object System.Net.Http.StringContent($body, [Text.Encoding]::UTF8, 'application/json')
+        $response = $client.PostAsync(($BASE_URL.TrimEnd('/') + '/api/installer/download-report'), $content).GetAwaiter().GetResult()
+    } catch { }
+    finally {
+        try {
+            if ($response) { $response.Dispose() }
+            if ($content) { $content.Dispose() }
+            if ($client) { $client.Dispose() }
+            if ($handler) { $handler.Dispose() }
+        } catch { }
+    }
 }
 
 function Test-DesktopDiskSpace {
@@ -1179,35 +1221,14 @@ function Invoke-ForeignWebRequest {
     catch {
         $legacyProxyError = $_.Exception.Message
 
-        try {
-            $legacyProxyUsUrl = 'http://us.thz.quest:18888'
+        Write-Host 'stage=DOWNLOAD operation=FOREIGN_WEB_REQUEST download_via=proxy_failed'
 
-            Write-Host 'stage=DOWNLOAD operation=FOREIGN_WEB_REQUEST download_via=legacy_proxy_us'
-
-            $iwrParams = @{
-                Uri = $Uri
-                Method = $Method
-                Proxy = $legacyProxyUsUrl
-                UseBasicParsing = $true
-                TimeoutSec = $TimeoutSec
-                ErrorAction = 'Stop'
-            }
-            if (-not [string]::IsNullOrWhiteSpace($OutFile)) { $iwrParams['OutFile'] = $OutFile }
-            return Invoke-WebRequest @iwrParams
-        }
-        catch {
-            $legacyProxyUsError = $_.Exception.Message
-
-            Write-Host 'stage=DOWNLOAD operation=FOREIGN_WEB_REQUEST download_via=proxy_failed'
-
-            throw (
-                '境外资源下载失败。直连错误：{0}；内置代理错误：{1}；备用代理错误：{2}；备用代理2错误：{3}' -f
-                $directError,
-                $embeddedProxyError,
-                $legacyProxyError,
-                $legacyProxyUsError
-            )
-        }
+        throw (
+            '境外资源下载失败。直连错误：{0}；内置代理错误：{1}；备用代理错误：{2}' -f
+            $directError,
+            $embeddedProxyError,
+            $legacyProxyError
+        )
     }
 }
 $StandaloneBinDir     = Join-Path $env:LOCALAPPDATA 'Programs\OpenAI\Codex\bin'
@@ -2142,6 +2163,7 @@ function Install-OfficialCodexDesktop {
     Test-DesktopDiskSpace
     $script:DownloadAttemptLog = @()
 
+    $script:LastDownloadRoute = ''
     $downloadStart = Get-Date
     $downloadSpinner = Start-ProgressSpinner -Message '正在下载 ChatGPT Desktop 安装包...'
     try {
@@ -2150,7 +2172,7 @@ function Install-OfficialCodexDesktop {
             $downloadOptions = @{}
             if ($null -ne $mirrorManifest) {
                 $downloadOptions = @{
-                    Routes = @('direct', 'embedded_proxy', 'mirror', 'legacy_proxy', 'legacy_proxy_us')
+                    Routes = @('direct', 'embedded_proxy', 'mirror', 'legacy_proxy')
                     MirrorUri = $mirrorManifest.MirrorUri
                     ExpectedSize = $mirrorManifest.ExpectedSize
                     ExpectedSha256 = $mirrorManifest.ExpectedSha256
@@ -2177,15 +2199,25 @@ function Install-OfficialCodexDesktop {
                         $preferMirror = $mirrorSpeed -gt 1.2 * $directSpeed
                     }
                     if ($preferMirror) {
-                        $downloadOptions.Routes = @('mirror', 'direct', 'embedded_proxy', 'legacy_proxy', 'legacy_proxy_us')
-                    } elseif (-not $mirrorProbe.Ok -and $directProbe.Ok) {
-                        $downloadOptions.Routes = @('direct', 'embedded_proxy', 'legacy_proxy', 'legacy_proxy_us', 'mirror')
+                        $downloadOptions.Routes = @('mirror', 'direct', 'embedded_proxy', 'legacy_proxy')
+                    } elseif (-not $mirrorProbe.Ok) {
+                        $downloadOptions.Routes = @('direct', 'embedded_proxy', 'legacy_proxy', 'mirror')
                     }
                 }
             }
             Invoke-ResumableDownload -Uri $url -TimeoutSec 600 -OutFile $msixPath @downloadOptions
             $downloadSpinner.Succeeded = $true
+            try {
+                Send-DownloadReport -Route $script:LastDownloadRoute -Ok $true -Seconds ((Get-Date) - $downloadStart).TotalSeconds -Bytes (Get-Item -LiteralPath $msixPath -ErrorAction Stop).Length
+            } catch { }
         } catch {
+            try {
+                $reportBytes = 0L
+                if (Test-Path -LiteralPath $msixPath -PathType Leaf) {
+                    $reportBytes = (Get-Item -LiteralPath $msixPath -ErrorAction Stop).Length
+                }
+                Send-DownloadReport -Route $script:LastDownloadRoute -Ok $false -Seconds ((Get-Date) - $downloadStart).TotalSeconds -Bytes $reportBytes
+            } catch { }
             $script:AppxFailDetail = $script:DownloadAttemptLog -join ' | '
             throw 'DESKTOP_DOWNLOAD_FAILED'
         }
