@@ -2,6 +2,11 @@ name: Mirror route staging test
 
 on:
   workflow_dispatch:
+  push:
+    branches: [mirror-route-staging]
+    paths:
+      - '.github/workflows/mirror-route-test.yml'
+      - 'exe-src/InstallerLibrary.ps1'
 
 permissions:
   contents: read
