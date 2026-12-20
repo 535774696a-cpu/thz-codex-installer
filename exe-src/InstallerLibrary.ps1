@@ -692,6 +692,129 @@ function Stop-EmbeddedProxy {
     Write-Host 'stage=DOWNLOAD operation=EMBEDDED_PROXY proxy_stopped=true'
 }
 
+function Get-DesktopMirrorManifest {
+    [CmdletBinding()]
+    param(
+        [ValidateSet('x64', 'arm64')][string]$Arch,
+        [int]$TimeoutSec = 3,
+        [string]$ManifestUri = ''
+    )
+
+    $handler = $client = $cancel = $response = $null
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        if ($TimeoutSec -le 0) { return $null }
+        Add-Type -AssemblyName System.Net.Http
+        if ([string]::IsNullOrWhiteSpace($ManifestUri)) {
+            $ManifestUri = '{0}/api/installer/desktop-manifest?arch={1}' -f $BASE_URL.TrimEnd('/'), $Arch
+        }
+        $handler = New-Object System.Net.Http.HttpClientHandler
+        $handler.UseProxy = $false
+        $client = New-Object System.Net.Http.HttpClient($handler)
+        $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+        $cancel = New-Object System.Threading.CancellationTokenSource
+        $remaining = $TimeoutSec * 1000.0 - $clock.Elapsed.TotalMilliseconds
+        if ($remaining -le 0) { return $null }
+        $cancel.CancelAfter([TimeSpan]::FromMilliseconds($remaining))
+        # ResponseContentRead includes the entire JSON body in the bounded task.
+        $task = $client.GetAsync($ManifestUri, $cancel.Token)
+        if (-not $task.Wait([int][Math]::Min(2147483647, [Math]::Max(1, $remaining)))) { return $null }
+        $response = $task.GetAwaiter().GetResult()
+        $null = $response.EnsureSuccessStatusCode()
+        $manifest = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json -ErrorAction Stop
+        if ($manifest.files -isnot [Array]) { return $null }
+        $file = @($manifest.files | Where-Object { $_.name -ceq "ChatGPT-$Arch.msix" })
+        if ($file.Count -ne 1) { return $null }
+        $file = $file[0]
+        [long]$size = 0
+        if (($file.size -isnot [int] -and $file.size -isnot [long]) -or
+            -not [long]::TryParse([string]$file.size, [ref]$size) -or $size -le 0 -or
+            $file.sha256 -isnot [string] -or $file.sha256 -notmatch '\A[0-9a-fA-F]{64}\z' -or
+            $file.mirror_path -isnot [string] -or [string]::IsNullOrWhiteSpace($file.mirror_path)) { return $null }
+        $mirrorUri = $file.mirror_path
+        if (-not $mirrorUri.StartsWith('http', [StringComparison]::OrdinalIgnoreCase)) {
+            $mirrorUri = $BASE_URL.TrimEnd('/') + '/' + $mirrorUri.TrimStart('/')
+        }
+        if ($clock.Elapsed.TotalSeconds -ge $TimeoutSec) { return $null }
+        return @{
+            MirrorUri = $mirrorUri
+            ExpectedSize = $size
+            ExpectedSha256 = $file.sha256.ToLowerInvariant()
+            RaceEnabled = ($manifest.race_enabled -is [bool] -and $manifest.race_enabled)
+            VersionId = $manifest.version_id
+        }
+    } catch { return $null }
+    finally {
+        if ($cancel) { $cancel.Cancel() }
+        if ($response) { $response.Dispose() }
+        if ($client) { $client.Dispose() }
+        if ($handler) { $handler.Dispose() }
+        if ($cancel) { $cancel.Dispose() }
+    }
+}
+
+function Measure-DownloadRouteProbe {
+    [CmdletBinding()]
+    param(
+        [string]$Uri,
+        [double]$TimeoutSec = 5,
+        [int]$ProbeBytes = 262144
+    )
+
+    $result = @{ Ok = $false; Bytes = 0L; ElapsedMs = 0.0; FirstByteMs = -1.0 }
+    $handler = $client = $cancel = $request = $response = $stream = $null
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        if ($TimeoutSec -le 0 -or $ProbeBytes -le 0) { return $result }
+        Add-Type -AssemblyName System.Net.Http
+        $handler = New-Object System.Net.Http.HttpClientHandler
+        $handler.UseProxy = $false
+        $client = New-Object System.Net.Http.HttpClient($handler)
+        $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+        $cancel = New-Object System.Threading.CancellationTokenSource
+        $remaining = $TimeoutSec * 1000.0 - $clock.Elapsed.TotalMilliseconds
+        if ($remaining -le 0) { return $result }
+        $cancel.CancelAfter([TimeSpan]::FromMilliseconds($remaining))
+        $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $Uri)
+        $null = $request.Headers.TryAddWithoutValidation('Range', ('bytes=0-{0}' -f ($ProbeBytes - 1)))
+        $task = $client.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cancel.Token)
+        $remaining = [Math]::Min($TimeoutSec * 1000.0, 3000) - $clock.Elapsed.TotalMilliseconds
+        if ($remaining -le 0 -or -not $task.Wait([int][Math]::Max(1, $remaining))) { return $result }
+        $response = $task.GetAwaiter().GetResult()
+        $null = $response.EnsureSuccessStatusCode()
+        $streamTask = $response.Content.ReadAsStreamAsync()
+        $remaining = [Math]::Min($TimeoutSec * 1000.0, 3000) - $clock.Elapsed.TotalMilliseconds
+        if ($remaining -le 0 -or -not $streamTask.Wait([int][Math]::Max(1, $remaining))) { return $result }
+        $stream = $streamTask.GetAwaiter().GetResult()
+        $buffer = New-Object byte[] ([Math]::Min(81920, $ProbeBytes))
+        while ($result.Bytes -lt $ProbeBytes) {
+            $remaining = $TimeoutSec * 1000.0 - $clock.Elapsed.TotalMilliseconds
+            if ($result.Bytes -eq 0) { $remaining = [Math]::Min($remaining, 3000 - $clock.Elapsed.TotalMilliseconds) }
+            if ($remaining -le 0) { return $result }
+            $countToRead = [int][Math]::Min($buffer.Length, $ProbeBytes - $result.Bytes)
+            $read = $stream.ReadAsync($buffer, 0, $countToRead, $cancel.Token)
+            if (-not $read.Wait([int][Math]::Max(1, $remaining))) { return $result }
+            $count = $read.GetAwaiter().GetResult()
+            if ($count -eq 0) { break }
+            if ($result.Bytes -eq 0) { $result.FirstByteMs = $clock.Elapsed.TotalMilliseconds }
+            $result.Bytes += $count
+        }
+        $result.Ok = $result.Bytes -gt 0 -and $clock.Elapsed.TotalSeconds -lt $TimeoutSec
+    } catch { $result.Ok = $false }
+    finally {
+        # Cancel immediately at the byte cap, including servers which ignore Range.
+        if ($cancel) { $cancel.Cancel() }
+        if ($stream) { $stream.Dispose() }
+        if ($response) { $response.Dispose() }
+        if ($request) { $request.Dispose() }
+        if ($client) { $client.Dispose() }
+        if ($handler) { $handler.Dispose() }
+        if ($cancel) { $cancel.Dispose() }
+        $result.ElapsedMs = $clock.Elapsed.TotalMilliseconds
+    }
+    return $result
+}
+
 function Invoke-ResumableDownload {
     [CmdletBinding()]
     param(
@@ -699,8 +822,12 @@ function Invoke-ResumableDownload {
         [Parameter(Mandatory = $true)][string]$OutFile,
         [ValidateRange(1, 2147483647)][int]$TimeoutSec = 600,
         [ValidateNotNullOrEmpty()]
-        [ValidateSet('direct', 'embedded_proxy', 'legacy_proxy', 'legacy_proxy_us')]
-        [string[]]$Routes = @('direct', 'embedded_proxy', 'legacy_proxy', 'legacy_proxy_us')
+        [ValidateSet('direct', 'embedded_proxy', 'mirror', 'legacy_proxy', 'legacy_proxy_us')]
+        [string[]]$Routes = @('direct', 'embedded_proxy', 'legacy_proxy', 'legacy_proxy_us'),
+        [string]$MirrorUri = '',
+        [long]$ExpectedSize = 0,
+        [string]$ExpectedSha256 = '',
+        [ValidateRange(0, 2147483647)][int]$OverallTimeoutSec = 0
     )
 
     Add-Type -AssemblyName System.Net.Http
@@ -708,11 +835,30 @@ function Invoke-ResumableDownload {
     if (-not (Get-Variable -Name DownloadAttemptLog -Scope Script -ErrorAction SilentlyContinue)) {
         $script:DownloadAttemptLog = @()
     }
-    $directAvailable = Test-DirectConnection -Uri $Uri -TimeoutSec 10
+    $overallClock = [Diagnostics.Stopwatch]::StartNew()
+    $identityPath = $OutFile + '.identity.json'
+    if ($ExpectedSize -lt 0) { $ExpectedSize = 0 }
+    if ($ExpectedSha256 -notmatch '\A[0-9a-fA-F]{64}\z') { $ExpectedSha256 = '' }
+    $ExpectedSha256 = $ExpectedSha256.ToLowerInvariant()
+    $directProbeTimeout = 10
+    if ($OverallTimeoutSec -gt 0) { $directProbeTimeout = [Math]::Min(10, $OverallTimeoutSec) }
+    $directAvailable = Test-DirectConnection -Uri $Uri -TimeoutSec $directProbeTimeout
     Write-Host "stage=DOWNLOAD operation=RESUMABLE_DOWNLOAD direct_probed=$directAvailable"
     $routeErrors = @{}
-    foreach ($route in $Routes) {
+    $getRemainingMilliseconds = {
+        $milliseconds = $TimeoutSec * 1000.0 - $clock.Elapsed.TotalMilliseconds
+        if ($OverallTimeoutSec -gt 0) {
+            $milliseconds = [Math]::Min($milliseconds, $OverallTimeoutSec * 1000.0 - $overallClock.Elapsed.TotalMilliseconds)
+        }
+        if ($milliseconds -le 0) { throw '下载时间预算已耗尽' }
+        return [int][Math]::Min(2147483647, [Math]::Max(1, $milliseconds))
+    }
+    :downloadRoutes foreach ($route in $Routes) {
         for ($attempt = 1; $attempt -le 2; $attempt++) {
+            if ($OverallTimeoutSec -gt 0 -and $overallClock.Elapsed.TotalSeconds -ge $OverallTimeoutSec) {
+                $routeErrors['overall'] = '整体下载超时'
+                break downloadRoutes
+            }
             $handler = $client = $response = $inputStream = $outputStream = $request = $cancel = $null
             $headRequest = $headResponse = $headCancel = $null
             [long]$resumeFrom = 0
@@ -722,8 +868,34 @@ function Invoke-ResumableDownload {
             $succeeded = $false
             $clock = [Diagnostics.Stopwatch]::StartNew()
             try {
+                $target = 'official'
+                $routeUri = $Uri
+                [long]$targetSize = 0
+                $targetHash = ''
+                if ($route -eq 'mirror') {
+                    if ([string]::IsNullOrWhiteSpace($MirrorUri)) { throw '镜像下载地址为空' }
+                    $target = 'mirror'
+                    $routeUri = $MirrorUri
+                    $targetSize = $ExpectedSize
+                    $targetHash = $ExpectedSha256
+                }
+                $identityMatches = $false
+                if ([IO.File]::Exists($OutFile) -and [IO.File]::Exists($identityPath)) {
+                    try {
+                        $identity = Get-Content -LiteralPath $identityPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                        $identityMatches = ($identity.target -ceq $target -and
+                            $null -ne $identity.expected_size -and $identity.expected_size -eq $targetSize -and
+                            $null -ne $identity.expected_sha256 -and $identity.expected_sha256 -ceq $targetHash)
+                    } catch { $identityMatches = $false }
+                }
+                if (-not $identityMatches) {
+                    if ([IO.File]::Exists($OutFile)) { [IO.File]::Delete($OutFile) }
+                    if ([IO.File]::Exists($identityPath)) { [IO.File]::Delete($identityPath) }
+                }
+                @{ target = $target; expected_size = $targetSize; expected_sha256 = $targetHash } |
+                    ConvertTo-Json -Compress | Set-Content -LiteralPath $identityPath -Encoding UTF8 -ErrorAction Stop
                 $handler = New-Object System.Net.Http.HttpClientHandler
-                if ($route -eq 'direct') {
+                if ($route -eq 'direct' -or $route -eq 'mirror') {
                     $handler.UseProxy = $false
                 } else {
                     if ($route -eq 'embedded_proxy') {
@@ -747,20 +919,32 @@ function Invoke-ResumableDownload {
                 $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
                 $cancel = New-Object System.Threading.CancellationTokenSource
                 $remaining = [Math]::Max(1, $TimeoutSec * 1000.0 - $clock.Elapsed.TotalMilliseconds)
+                if ($OverallTimeoutSec -gt 0) {
+                    $remaining = [Math]::Min($remaining, $OverallTimeoutSec * 1000.0 - $overallClock.Elapsed.TotalMilliseconds)
+                    if ($remaining -le 0) { throw '整体下载超时' }
+                }
                 $cancel.CancelAfter([TimeSpan]::FromMilliseconds($remaining))
                 [long]$totalLength = 0
                 if ([IO.File]::Exists($OutFile) -and (Get-Item -LiteralPath $OutFile).Length -gt 0) {
                     try {
-                        $headRequest = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Head, $Uri)
+                        $headRequest = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Head, $routeUri)
                         $headCancel = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($cancel.Token)
                         $headCancel.CancelAfter(30000)
-                        $headResponse = $client.SendAsync($headRequest, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $headCancel.Token).GetAwaiter().GetResult()
+                        $headTask = $client.SendAsync($headRequest, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $headCancel.Token)
+                        if (-not $headTask.Wait([Math]::Min(30000, (& $getRemainingMilliseconds)))) {
+                            $headCancel.Cancel()
+                            throw '下载 HEAD 请求超时'
+                        }
+                        $headResponse = $headTask.GetAwaiter().GetResult()
                         $null = $headResponse.EnsureSuccessStatusCode()
                         if ($null -ne $headResponse.Content.Headers.ContentLength) {
                             $totalLength = [long]$headResponse.Content.Headers.ContentLength
                         }
                         [long]$localLength = (Get-Item -LiteralPath $OutFile).Length
-                        if ($totalLength -gt $localLength) { $resumeFrom = $localLength }
+                        if ($totalLength -gt $localLength -and
+                            ($target -ne 'mirror' -or $targetSize -le 0 -or $totalLength -eq $targetSize)) {
+                            $resumeFrom = $localLength
+                        }
                     } catch {
                         # HEAD unavailable: fall back to a full GET on this route.
                         $totalLength = 0
@@ -770,28 +954,37 @@ function Invoke-ResumableDownload {
                         if ($headCancel) { $headCancel.Dispose() }
                     }
                 }
-                $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $Uri)
+                $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $routeUri)
                 if ($resumeFrom -gt 0) {
                     $null = $request.Headers.TryAddWithoutValidation('Range', ('bytes={0}-' -f $resumeFrom))
                 }
-                $response = $client.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cancel.Token).GetAwaiter().GetResult()
+                $null = & $getRemainingMilliseconds
+                $responseTask = $client.SendAsync($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cancel.Token)
+                if (-not $responseTask.Wait((& $getRemainingMilliseconds))) { throw '下载请求超时' }
+                $response = $responseTask.GetAwaiter().GetResult()
                 $null = $response.EnsureSuccessStatusCode()
                 $append = $resumeFrom -gt 0 -and [int]$response.StatusCode -eq 206
                 if ($append) {
                     $range = $response.Content.Headers.ContentRange
-                    if ($null -eq $range -or $range.From -ne $resumeFrom) { throw 'Invalid resume Content-Range' }
+                    if ($null -eq $range -or $range.From -ne $resumeFrom -or
+                        $range.Length -ne $totalLength -or $range.To -ne ($totalLength - 1)) { throw 'Invalid resume Content-Range' }
                 } elseif ([int]$response.StatusCode -ne 200) {
                     throw 'Unexpected download HTTP status'
                 }
                 $mode = [IO.FileMode]::Create
                 if ($append) { $mode = [IO.FileMode]::Append } else { $resumeFrom = 0 }
                 $outputStream = [IO.File]::Open($OutFile, $mode, [IO.FileAccess]::Write, [IO.FileShare]::Read)
-                $inputStream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+                $streamTask = $response.Content.ReadAsStreamAsync()
+                if (-not $streamTask.Wait((& $getRemainingMilliseconds))) { throw '下载响应流超时' }
+                $inputStream = $streamTask.GetAwaiter().GetResult()
                 $buffer = New-Object byte[] 81920
                 $lastDataAt = $clock.Elapsed.TotalMilliseconds
                 [long]$received = 0
                 while ($true) {
                     $remaining = $TimeoutSec * 1000.0 - $clock.Elapsed.TotalMilliseconds
+                    if ($OverallTimeoutSec -gt 0) {
+                        $remaining = [Math]::Min($remaining, $OverallTimeoutSec * 1000.0 - $overallClock.Elapsed.TotalMilliseconds)
+                    }
                     $idleRemaining = 30000 - ($clock.Elapsed.TotalMilliseconds - $lastDataAt)
                     if ($remaining -le 0 -or $idleRemaining -le 0) { throw (New-Object System.TimeoutException('Download timed out or stalled')) }
                     $read = $inputStream.ReadAsync($buffer, 0, $buffer.Length, $cancel.Token)
@@ -811,6 +1004,25 @@ function Invoke-ResumableDownload {
                     throw 'Incomplete download Content-Length'
                 }
                 if ($append -and $resumeFrom + $received -ne $totalLength) { throw 'Incomplete resumed download' }
+                # Close the writer before hashing; each complete mirror candidate is hashed once.
+                $outputStream.Dispose()
+                $outputStream = $null
+                if ($target -eq 'mirror') {
+                    $invalidMirror = $targetSize -gt 0 -and (Get-Item -LiteralPath $OutFile).Length -ne $targetSize
+                    if ($targetHash) {
+                        $actualHash = (Get-FileHash -LiteralPath $OutFile -Algorithm SHA256 -ErrorAction Stop).Hash
+                        $invalidMirror = $invalidMirror -or $actualHash -ine $targetHash
+                    }
+                    if ($invalidMirror) {
+                        [IO.File]::Delete($OutFile)
+                        [IO.File]::Delete($identityPath)
+                        throw '镜像文件完整性校验失败'
+                    }
+                }
+                if ($OverallTimeoutSec -gt 0 -and $overallClock.Elapsed.TotalSeconds -ge $OverallTimeoutSec) {
+                    throw '整体下载超时'
+                }
+                [IO.File]::Delete($identityPath)
                 $succeeded = $true
             } catch {
                 $result = $_.Exception.GetType().Name
@@ -849,9 +1061,14 @@ function Invoke-ResumableDownload {
                 $script:DownloadAttemptLog += $attemptEntry
             }
             if ($succeeded) { return }
+            if ($OverallTimeoutSec -gt 0 -and $overallClock.Elapsed.TotalSeconds -ge $OverallTimeoutSec) {
+                $routeErrors['overall'] = '整体下载超时'
+                break downloadRoutes
+            }
+            if ($route -eq 'mirror' -and [string]::IsNullOrWhiteSpace($MirrorUri)) { break }
         }
     }
-    throw ('境外资源下载失败。直连错误：{0}；内置代理错误：{1}；备用代理错误：{2}；备用代理2错误：{3}' -f $routeErrors['direct'], $routeErrors['embedded_proxy'], $routeErrors['legacy_proxy'], $routeErrors['legacy_proxy_us'])
+    throw ('境外资源下载失败。直连错误：{0}；内置代理错误：{1}；镜像错误：{2}；备用代理错误：{3}；备用代理2错误：{4}；整体预算错误：{5}' -f $routeErrors['direct'], $routeErrors['embedded_proxy'], $routeErrors['mirror'], $routeErrors['legacy_proxy'], $routeErrors['legacy_proxy_us'], $routeErrors['overall'])
 }
 
 function Test-DesktopDiskSpace {
@@ -1929,7 +2146,44 @@ function Install-OfficialCodexDesktop {
     $downloadSpinner = Start-ProgressSpinner -Message '正在下载 ChatGPT Desktop 安装包...'
     try {
         try {
-            Invoke-ResumableDownload -Uri $url -TimeoutSec 600 -OutFile $msixPath
+            $mirrorManifest = Get-DesktopMirrorManifest -Arch $arch
+            $downloadOptions = @{}
+            if ($null -ne $mirrorManifest) {
+                $downloadOptions = @{
+                    Routes = @('direct', 'embedded_proxy', 'mirror', 'legacy_proxy', 'legacy_proxy_us')
+                    MirrorUri = $mirrorManifest.MirrorUri
+                    ExpectedSize = $mirrorManifest.ExpectedSize
+                    ExpectedSha256 = $mirrorManifest.ExpectedSha256
+                    OverallTimeoutSec = 1800
+                }
+                if ($mirrorManifest.RaceEnabled) {
+                    # PS 5.1: sequential probes avoid runspace lifecycle/cleanup risks.
+                    # Both share a six-second budget; each gets at most three seconds.
+                    $raceClock = [Diagnostics.Stopwatch]::StartNew()
+                    $directProbe = Measure-DownloadRouteProbe -Uri $url -TimeoutSec 3
+                    $probeBudget = [Math]::Max(0, [Math]::Min(3, 6 - $raceClock.Elapsed.TotalSeconds))
+                    $mirrorProbe = Measure-DownloadRouteProbe -Uri $mirrorManifest.MirrorUri -TimeoutSec $probeBudget
+                    foreach ($probeRoute in @('direct', 'mirror')) {
+                        $probeResult = $directProbe
+                        if ($probeRoute -eq 'mirror') { $probeResult = $mirrorProbe }
+                        $probeEntry = 'stage=DOWNLOAD route=probe_{0} ok={1} bytes={2} elapsed_ms={3:F1} first_byte_ms={4:F1}' -f $probeRoute, $probeResult.Ok, $probeResult.Bytes, $probeResult.ElapsedMs, $probeResult.FirstByteMs
+                        $script:DownloadAttemptLog += $probeEntry
+                        Write-Host $probeEntry
+                    }
+                    $preferMirror = $mirrorProbe.Ok -and -not $directProbe.Ok
+                    if ($directProbe.Ok -and $mirrorProbe.Ok) {
+                        $directSpeed = $directProbe.Bytes / [Math]::Max(1, $directProbe.ElapsedMs)
+                        $mirrorSpeed = $mirrorProbe.Bytes / [Math]::Max(1, $mirrorProbe.ElapsedMs)
+                        $preferMirror = $mirrorSpeed -gt 1.2 * $directSpeed
+                    }
+                    if ($preferMirror) {
+                        $downloadOptions.Routes = @('mirror', 'direct', 'embedded_proxy', 'legacy_proxy', 'legacy_proxy_us')
+                    } elseif (-not $mirrorProbe.Ok -and $directProbe.Ok) {
+                        $downloadOptions.Routes = @('direct', 'embedded_proxy', 'legacy_proxy', 'legacy_proxy_us', 'mirror')
+                    }
+                }
+            }
+            Invoke-ResumableDownload -Uri $url -TimeoutSec 600 -OutFile $msixPath @downloadOptions
             $downloadSpinner.Succeeded = $true
         } catch {
             $script:AppxFailDetail = $script:DownloadAttemptLog -join ' | '
